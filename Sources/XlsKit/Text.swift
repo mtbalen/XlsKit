@@ -21,7 +21,7 @@ struct SetText {
 
     init(_ runs: [XlsLayout.Run], scale: CGFloat = 1, rounded: Bool, measure: inout Measure) {
         for run in runs where !run.text.isEmpty {
-            let ct = measure.ctFont(run.font, scale: scale)
+            let ct = measure.ctFont(run.font.drawn, scale: scale)
             let index = fonts.count
             fonts.append((ct, run.font))
             ascent = max(ascent, CTFontGetAscent(ct))
@@ -156,10 +156,6 @@ struct SetText {
 
     /// How far a superscript rises or a subscript falls.
     static func shift(_ style: XlsLayout.Font, _ ct: CTFont) -> CGFloat {
-        switch style.script {
-        case .baseline: 0
-        case .superscript: CGFloat(style.size) * 0.33
-        case .subscript: -CGFloat(style.size) * 0.14
-        }
+        style.rise * CTFontGetSize(ct) / CGFloat(style.drawnSize)
     }
 }

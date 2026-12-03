@@ -41,6 +41,19 @@ extension XlsLayout {
         }
     }
 
+    /// The layout as a one-page PDF, a point to a point: its text kept as text, so it can be found and copied.
+    public func pdf() -> Data? {
+        let data = NSMutableData()
+        var box = CGRect(origin: .zero, size: size)
+        guard let consumer = CGDataConsumer(data: data as CFMutableData),
+              let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return nil }
+        context.beginPDFPage(nil)
+        draw(in: context)
+        context.endPDFPage()
+        context.closePDF()
+        return data as Data
+    }
+
     /// The layout as a PNG, `scale` pixels to a point, on white (or `background`, nil for none).
     public func png(scale: CGFloat = 2, background: UInt32? = 0xFFFFFF) -> Data? {
         let width = Int((size.width * scale).rounded(.up)), height = Int((size.height * scale).rounded(.up))
@@ -62,8 +75,16 @@ extension XlsLayout {
         return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
 
-    /// Room between a cell's edge and its text: Excel's three pixels.
+    /// Room between a cell's edge and its text, for fitting it: Excel's three pixels.
     static let textInset: CGFloat = 2.25
+    /// Where Excel for the Mac sets text from a cell's right edge, in points.
+    static let rightInset: CGFloat = 3
+    /// And from its left: a quarter of its font's digit, rounded up, the digit rounded to a point.
+    static func leftInset(_ cell: Cell, measure: inout Measure) -> CGFloat {
+        guard var font = cell.runs.first?.font else { return 2 }
+        font.size *= Double(cell.scale)
+        return (measure.width("0", font).rounded() / 4).rounded(.up)
+    }
 
     private func drawText(of cell: Cell, in context: CGContext, measure: inout Measure) {
         context.saveGState()
@@ -76,7 +97,6 @@ extension XlsLayout {
         let inset = Self.textInset
         let rounded = measure.rounded
         let text = SetText(cell.runs, scale: cell.scale, rounded: rounded, measure: &measure)
-        let lineHeight = (text.ascent + text.descent).rounded(.up) + (cell.wraps ? 1 : 0)
         if cell.rotation != 0 {
             let all = 0..<text.glyphs.count
             context.translateBy(x: frame.width / 2, y: frame.height / 2)
@@ -84,23 +104,41 @@ extension XlsLayout {
             text.draw(all, at: CGPoint(x: -text.width / 2, y: -(text.ascent - text.descent) / 2), in: context)
             return
         }
-        let room = frame.width - (cell.wraps ? wrapMargin : 2 * inset) - cell.indent
+        // Wrapped within the insets: wider than the room Excel fits the row's height to, so a row can have a line
+        // more than it shows, as in Excel.
+        let leftInset = Self.leftInset(cell, measure: &measure)
+        let room = frame.width - leftInset - Self.rightInset - cell.indent
         let lines = cell.wraps ? text.lines(width: max(1, room)) : [0..<text.glyphs.count]
-        let block = CGFloat(lines.count) * lineHeight
-        // The top of the first line, measured up from the frame's bottom.
-        let top: CGFloat = switch cell.vertical {
-        case .top: frame.height - inset
-        case .center: (frame.height + block) / 2
-        case .bottom: block + inset
+        // Lines as Excel for the Mac sets them: each as high as its row would fit one (the point more a row of
+        // several lines has isn't between them), its baseline the descent, rounded, and a point above its bottom.
+        let pitch = (cell.runs.map { Self.lineHeight($0.font, measure: &measure) }.max() ?? 0) * cell.scale
+        let lift = cell.vertical == .bottom ? max(cell.lift, text.descent.rounded() + 1) : text.descent.rounded() + 1
+        let block = CGFloat(lines.count) * pitch
+        // The bottom of the lines, measured up from the frame's bottom.
+        // Centred as Excel for the Mac centres: one line a point above the middle, rounded up; several, rounded down.
+        let centred = lines.count == 1 ? ((frame.height - block + 1) / 2).rounded(.up) : ((frame.height - block) / 2).rounded(.down)
+        var spread: CGFloat = 0
+        let bottom: CGFloat = switch cell.vertical {
+        case .top: frame.height - block
+        case .center: centred
+        case .bottom: 0
+        case .justify:
+            if lines.count == 1 { centred }
+            else if block >= frame.height { frame.height - block }
+            else {
+                // The lines spread over the height, the first at the top and the last at the bottom.
+                { spread = (frame.height - block) / CGFloat(lines.count - 1); return 0 }()
+            }
         }
         for (n, line) in lines.enumerated() {
             let width = text.trimmedWidth(line)
             let x: CGFloat = switch cell.horizontal {
-            case .left, .fill, .justify: inset + cell.indent
-            case .center: (frame.width - width) / 2
-            case .right: frame.width - inset - cell.indent - width
+            case .left, .fill, .justify: leftInset + cell.indent
+            case .center: cell.hashes ? ((frame.width - width) / 2).rounded(.down)
+                : ((frame.width + leftInset - Self.rightInset - width) / 2).rounded(.down)
+            case .right: frame.width - Self.rightInset - cell.indent - width
             }
-            let baseline = top - CGFloat(n) * lineHeight - text.ascent
+            let baseline = bottom + CGFloat(lines.count - 1 - n) * (pitch + spread) + lift
             text.draw(line, at: CGPoint(x: x, y: baseline), in: context)
         }
     }
@@ -223,7 +261,9 @@ extension XlsLayout {
             case .center: "center"
             case .right: "flex-end"
             }
-            let align = switch cell.vertical { case .top: "flex-start"; case .center: "center"; case .bottom: "flex-end" }
+            let align = switch cell.vertical {
+            case .top: "flex-start"; case .center: "center"; case .bottom: "flex-end"; case .justify: "space-between"
+            }
             let textAlign = switch cell.horizontal {
             case .left, .fill: "left"; case .center: "center"; case .right: "right"; case .justify: "justify"
             }

@@ -25,6 +25,19 @@ public struct XlsLayout: Sendable {
         public var script = Script.baseline
         /// RGB.
         public var color: UInt32 = 0
+
+        /// The size it's drawn at: a superscript or subscript two-thirds of it, to a whole point, as Excel draws them.
+        var drawnSize: Double { script == .baseline ? size : (size * 2 / 3).rounded() }
+        /// How far it's drawn above the line's baseline (below, if less than nothing).
+        var rise: CGFloat {
+            switch script {
+            case .baseline: 0
+            case .superscript: (CGFloat(size) * 0.45).rounded()
+            case .subscript: -(CGFloat(size) * 0.18).rounded()
+            }
+        }
+        /// As drawn.
+        var drawn: Font { var font = self; font.size = drawnSize; return font }
     }
 
     /// Text in one font.
@@ -36,7 +49,9 @@ public struct XlsLayout: Sendable {
     /// Where text goes across its box: Excel's General already settled (numbers right, text left, TRUE and errors
     /// centred).
     public enum Horizontal: String, Sendable { case left, center, right, justify, fill }
-    public enum Vertical: String, Sendable { case top, center, bottom }
+    /// Where text sits up and down a cell. `justify` spreads its lines from top to bottom (one line is centred, and
+    /// lines that overflow start at the top), as Excel does for justified and distributed.
+    public enum Vertical: String, Sendable { case top, center, bottom, justify }
 
     public struct Cell: Sendable {
         public let reference: XlsCellReference
@@ -65,6 +80,11 @@ public struct XlsLayout: Sendable {
         var fillAt: (offset: Int, count: Int)? = nil
         /// All the room spilled text could have, to the next cell with a value: for HTML, drawn in fonts unmeasured.
         var room: CGRect? = nil
+        /// How far above its bottom a bottom-aligned cell's last baseline is: Excel for the Mac sets every cell in a
+        /// row on the baseline of the row's deepest font, its descent rounded and a point more.
+        var lift: CGFloat = 0
+        /// Whether the text is a number's "####": Excel centres it on the cell without its insets.
+        var hashes = false
     }
 
     /// A line drawn: a border or a gridline.
@@ -345,7 +365,8 @@ public struct XlsLayout: Sendable {
                 }
                 let vertical: Vertical = switch alignment.vertical ?? "bottom" {
                 case "top": .top
-                case "center", "justify", "distributed": .center
+                case "center": .center
+                case "justify", "distributed": .justify
                 default: .bottom
                 }
                 let rotation = alignment.rotation == 255 ? 0
@@ -378,16 +399,18 @@ public struct XlsLayout: Sendable {
 
                 var scale: CGFloat = 1
                 var textFrame = frame
+                var hashes = false
                 if !wraps, rotation == 0 {
                     let wide = runs.reduce(0) { $0 + measure.width($1.text, $1.font) }
                     if alignment.shrinkToFit, wide > room2, wide > 0 {
                         scale = max(0.1, room2 / wide)
                     } else if isNumber, isGeneral ? tooWide : wide > frame.width - pad - indent {
-                        // Numbers don't spill: as many "#" as fit.
+                        // Numbers don't spill: as many "#" as fit, centred.
                         let one = measure.width("#", textFont)
-                        let count = one > 0 ? max(1, Int((frame.width - 2 * inset) / one)) : 1
+                        let count = one > 0 ? max(1, Int((frame.width - pad) / one)) : 1
                         runs = [Run(text: String(repeating: "#", count: count), font: textFont)]
-                        horizontal = .left
+                        horizontal = .center
+                        hashes = true
                         fillAt = nil
                     } else if !isNumber, merge == nil, horizontal != .fill, wide > room2 {
                         // Text spills over empty neighbours: rightwards from the left, leftwards from the right.
@@ -421,8 +444,21 @@ public struct XlsLayout: Sendable {
                 laid.append(Cell(reference: reference, frame: frame, textFrame: textFrame, runs: runs, horizontal: horizontal,
                                  vertical: vertical, wraps: wraps, indent: indent, rotation: rotation, stacked: stacked,
                                  scale: scale, fill: fill, hasComment: hasComment, fillAt: fillAt, room: spillRoom))
+                laid[laid.count - 1].hashes = hashes
             }
         }
+        // Each row's baseline: its deepest font's descent, rounded, and a point; never above the Normal font's.
+        let normalLift = CTFontGetDescent(measure.ctFont(normal)).rounded() + 1
+        var deepest: [Int: CGFloat] = [:]
+        for cell in laid where cell.rotation == 0 && !cell.stacked {
+            for run in cell.runs where !run.text.isEmpty {
+                // A subscript's descent, below its drop; an accounting underline's three points.
+                let accounting: CGFloat = run.font.underline == .singleAccounting || run.font.underline == .doubleAccounting ? 3 : 0
+                let descent = CTFontGetDescent(measure.ctFont(run.font.drawn)).rounded() + 1 - run.font.rise + accounting
+                deepest[cell.reference.row] = max(deepest[cell.reference.row] ?? 0, descent)
+            }
+        }
+        for i in laid.indices { laid[i].lift = max(normalLift, deepest[laid[i].reference.row] ?? 0) }
         cells = laid
 
         // Borders: each place's edges, but not inside a merged block.
@@ -648,8 +684,7 @@ struct Measure {
 
     mutating func ctFont(_ font: XlsLayout.Font, scale: CGFloat = 1) -> CTFont {
         if scale == 1, let made = fonts[font] { return made }
-        var size = CGFloat(font.size) * scale
-        if font.script != .baseline { size *= 0.66 }
+        let size = CGFloat(font.size) * scale
         let base = CTFontCreateWithName(font.name as CFString, size, nil)
         var traits = CTFontSymbolicTraits()
         if font.bold { traits.insert(.traitBold) }
@@ -673,18 +708,20 @@ struct Measure {
         }
         for run in runs {
             var attributes: [NSAttributedString.Key: Any] = [
-                NSAttributedString.Key(kCTFontAttributeName as String): ctFont(run.font, scale: scale),
+                NSAttributedString.Key(kCTFontAttributeName as String): ctFont(run.font.drawn, scale: scale),
                 NSAttributedString.Key(kCTForegroundColorAttributeName as String): cgColor(run.font.color),
                 NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph,
             ]
+            // Excel for the Mac neither kerns nor joins letters.
+            if rounded {
+                attributes[NSAttributedString.Key(kCTKernAttributeName as String)] = 0
+                attributes[NSAttributedString.Key(kCTLigatureAttributeName as String)] = 0
+            }
             switch run.font.underline {
             case .none: break
             case .single, .singleAccounting:
                 attributes[NSAttributedString.Key(kCTUnderlineStyleAttributeName as String)] = CTUnderlineStyle.single.rawValue
             case .double, .doubleAccounting: attributes[NSAttributedString.Key(kCTUnderlineStyleAttributeName as String)] = CTUnderlineStyle.double.rawValue
-            }
-            if run.font.script != .baseline {
-                attributes[NSAttributedString.Key(kCTSuperscriptAttributeName as String)] = run.font.script == .superscript ? 1 : -1
             }
             out.append(NSAttributedString(string: run.text, attributes: attributes))
         }
