@@ -370,3 +370,72 @@ import Testing
         #expect(try book.zip.rewritten(replacing: []) == Data(contentsOf: Made.fixture("Openpyxl.xlsx")))
     }
 }
+
+extension RealFileTests {
+    /// `Excel.xlsx` was written by Excel for the Mac (16, 2025), driven by AppleScript: values, formulas filled down
+    /// (so stored as one shared formula), number formats custom and built-in, a merge, a note, a link, a table, a
+    /// defined name, and a sheet of awkward text. Each expected string is what Excel shows in the cell. The author's name
+    /// and folder were taken out afterwards (the note's author is "Reviewer").
+    @Test func excelWorkbook() throws {
+        let url = Made.fixture("Excel.xlsx")
+        let book = try XlsReader.read(url)
+        #expect(book.sheets.map(\.name) == ["Costs", "Workings", "Text & Dates"])
+        #expect(book.activeSheet == 0)
+        #expect(!book.date1904)
+        #expect(book.definedNames == [XlsDefinedName(name: "Total", formula: "Costs!$B$7", sheet: nil, hidden: false)])
+        #expect(book.themeColors.count == 12)
+
+        let costs = book.sheets[0]
+        #expect(costs.grid() == [
+            ["Claim file", "Amount", "Share", "Weighted"],
+            ["Delay", "125,000.50", "40.0%", "£50,000"],
+            ["Disruption", "48,250.25", "25.0%", "£12,063"],
+            ["Prolongation", "2.68", "15.0%", "£0"],              // 2.675 is stored as 2.6749999999999998
+            ["Interest", "1,234,567.00", "12.5%", "£154,321"],
+            ["Fees", "(1,500.00)", "7.5%", "-£113"],
+            ["Total", "1,406,320.43", "", ""],
+            ["", "", "", ""],
+            ["Date", "Wednesday 1 May 2024 2:30 PM", "", ""],
+            ["Elapsed", "36:00:00", "", ""],                      // built-in 46
+            ["Fraction", "3 1/4", "", ""],                        // built-in 12
+            ["#DIV/0!", "TRUE", "", ""],
+            ["", "", "", ""],
+            ["Merged heading", "", "", ""],
+        ])
+        // D3 holds the shared formula for D3:D6; D2 was kept apart by Excel. Each reads as Excel shows it.
+        #expect(costs["D2"]?.formula == XlsFormula(text: "B2*C2", kind: .normal))
+        #expect(costs["D3"]?.formula == XlsFormula(text: "B3*C3", kind: .shared))
+        #expect(costs["D6"]?.formula == XlsFormula(text: "B6*C6", kind: .shared))
+        #expect(costs["B7"]?.formula?.text == "SUM(B2:B6)")
+        #expect(costs["A12"]?.formula?.text == "1/0")
+        #expect(costs["B12"]?.formula?.text == "B7>0")
+        #expect(costs.date(of: costs["B9"]!) == ISO8601DateFormatter().date(from: "2024-05-01T14:30:00Z"))
+        #expect(costs.mergedCells == [XlsRange("A14:D14")!])
+        #expect(costs.dimension == XlsRange("A1:D14"))
+        #expect(costs.columns.map(\.columns) == [0...0, 1...1, 3...3])
+        #expect(costs.hyperlink(at: XlsCellReference("A1")!)?.target == "https://example.com/claim?id=1&x=2")
+        let note = try #require(costs.comment(at: XlsCellReference("B2")!))
+        #expect(!note.threaded && note.text == "Checked against invoice" && note.author == "Reviewer")
+        #expect(costs.tables.count == 1)
+        #expect(costs.tables.first?.name == "Table1")
+        #expect(costs.tables.first?.range == XlsRange("A1:D6"))
+        #expect(costs.tables.first?.columnNames == ["Claim file", "Amount", "Share", "Weighted"])
+        let header = try #require(book.styles.font(forStyle: costs["B1"]!.style))
+        #expect(header.bold && header.name == "Aptos Narrow" && header.size == 12)
+        #expect(book.rgb(book.styles.fill(forStyle: costs["B1"]!.style)!.foreground!) == 0xFFFF00)
+        #expect(book.rgb(book.styles.font(forStyle: costs["A1"]!.style)!.color!) == book.themeColors[10])   // hyperlink colour
+
+        let workings = book.sheets[1]
+        #expect(workings.grid() == [["hidden working"], ["703160.2125"]])
+        #expect(workings["A2"]?.formula?.text == "Costs!B7/2")
+
+        let text = book.sheets[2]
+        #expect(text.grid() == [["Café – ünïcödé"], ["  leading and trailing  "], ["Line one\nLine two"], ["00123"], ["3/15/2023"]])
+        #expect(text.csv() == "Café – ünïcödé\r\n  leading and trailing  \r\n\"Line one\nLine two\"\r\n00123\r\n3/15/2023\r\n")
+
+        // Read on demand, the same; written again with nothing replaced, the same bytes.
+        let lazy = try XlsReader.read(url, sheets: .onDemand)
+        #expect(try lazy.sheets[0].loaded().grid() == costs.grid())
+        #expect(try book.zip.rewritten(replacing: []) == Data(contentsOf: url))
+    }
+}

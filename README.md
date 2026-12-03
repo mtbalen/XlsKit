@@ -101,7 +101,7 @@ or HTML table, as DocxKit lays out documents); writing cells.
 swift test
 ```
 
-The tests make their workbooks in code (`Tests/XlsKitTests/Fixtures.swift`), plus one real file written by openpyxl.
+The tests make their workbooks in code (`Tests/XlsKitTests/Fixtures.swift`), plus two real files: one written by Excel for the Mac, one by openpyxl.
 Swift Testing, not XCTest.
 
 ## Licence
