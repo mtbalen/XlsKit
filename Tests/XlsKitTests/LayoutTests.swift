@@ -177,8 +177,7 @@ import Testing
     /// Part of a sheet drawn alone is the same as that part of the whole: what reaches into it is drawn, borders,
     /// spilled text and the headings too.
     @Test func partOfASheetIsDrawnAsTheWhole() throws {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("docs/Example.xlsx")
+        let url = Made.fixture("Example.xlsx")   // docs/Example.xlsx, as the README shows it
         let layout = try XlsLayout(XlsReader.read(url).sheets[0], options: .unitedKingdom, headings: true)
         let width = Int(layout.size.width.rounded(.up)), height = Int(layout.size.height.rounded(.up))
         func pixels(_ rect: CGRect?) throws -> [UInt8] {
@@ -213,8 +212,7 @@ import Testing
     }
 
     @Test func theExampleWorkbookLaysOut() throws {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("docs/Example.xlsx")
+        let url = Made.fixture("Example.xlsx")   // docs/Example.xlsx, as the README shows it
         let sheet = try XlsReader.read(url).sheets[0]
         let layout = try XlsLayout(sheet, options: .unitedKingdom)
         #expect(layout.range.description == "A1:F14")
