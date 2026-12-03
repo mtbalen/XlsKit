@@ -133,13 +133,15 @@ closest (π in `??/??` is 22/7); the exponent is a multiple of the placeholders 
 
 ### Layout
 
-`Tests/XlsKitTests/Fixtures/ExcelLayout.json` is Excel's answer for layout: Excel for the Mac opened 24 workbooks
+`Tests/XlsKitTests/Fixtures/ExcelLayout.json` is Excel's answer for layout: Excel for the Mac opened 26 workbooks
 (`Fixtures/Layout/`: column widths, row heights, 56 faces, sizes from 6 to 72 points in Calibri, Aptos Narrow, Arial,
-Times New Roman and others, alignment, spilling, fonts, fills, borders, merges and formats) and gave each column's
-and row's size and place, and each cell's text as shown; for five of them it drew each sheet as a PDF (Copy Picture).
+Times New Roman and others, alignment, spilling, fonts, fills, borders, merges and formats, turned text at 17 angles
+in six alignments and three fonts, and "#"s for 14 formats in 10 widths) and gave each column's and row's size and
+place, and each cell's text as shown; for seven of them it drew each sheet as a PDF (Copy Picture).
 `scripts/layout-oracle/run.sh` asks again, one workbook at a time in the background. Every column, row and cell is
-the same as Excel's, and the picture test finds 1,853 of the pictures' 1,908 words drawn to a tenth of a point where
-Excel drew them (the rest are turned text, a point or two off, and columns narrower than a digit).
+the same as Excel's, the picture test finds 2,152 of the pictures' 2,177 words drawn to a tenth of a point where
+Excel drew them (the rest are where pdftotext runs narrow columns' words together), and 270 of 306 turned runs of
+text start exactly where Excel's do, the rest top- or middle-aligned and a point or two off.
 
 What Excel for the Mac does, found this way:
 
@@ -163,6 +165,17 @@ What Excel for the Mac does, found this way:
   0.18 of it (measured at 11 points).
 - A format's `_x` is as wide as x and its `?` as wide as a digit; a fill reaches the right inset. Excel's own text of
   such a cell counts its fill of spaces differently from how it draws it; the pictures are taken as right.
+- In "####", each place where the format pads (`_x`) is left blank, a "#" wide, though Excel's text has a "#" there.
+  General counts a minus sign among a column's characters, unless that leaves nothing but "#"; its "#"s have no sign.
+- A number wider than its cell's room, but not "#"s (a digit in a column narrower than one), is centred, its end no
+  further right than the cell's. Text is clipped at the gridline on its right, and spills only if it would reach it.
+- Turned text: its line's box (ascent and descent rounded) is turned, and the corner where the line starts at its
+  ascent is put on a whole point. The turned box is `round(L·sin + W·cos + H·sin)` wide (L the left inset, W the
+  line, H its height); bottom-aligned, its corner is `h − 1 − round(L·sin) − round(H·cos)` down, less `round(W·sin)`
+  when it falls; it starts at the left inset when it rises (or reads straight down), and against the right inset
+  when it falls or reads straight up; General puts it on the side its foot is on.
+- slantDashDot is parallelograms: 9- and 3-point dashes 3 apart, each slanting two points over its two-point band,
+  filled and outlined.
 
 ## Checked against other people's files
 
@@ -208,8 +221,8 @@ and `grid()` and `csv()` throw rather than write out a used range of billions of
 Older `.xls` files (BIFF; MsgKit's `CompoundFile` opens their container), `.xlsb`, and workbooks protected with a
 password (encrypted); calculating formulas; conditional formatting, data validation, charts, pictures, pivot tables
 and sheet protection read into the model (they stay in the file), and so not drawn; pattern fills drawn as patterns (a
-pattern is drawn as its two colours mixed); writing cells. Turned text is placed to within a point or two of
-Excel's, and slantDashDot borders drawn as thick dashes.
+pattern is drawn as its two colours mixed); writing cells. Top- and middle-aligned turned text can be a point or two
+from Excel's, and a number in a column under a digit wide a point.
 
 ## Tests
 

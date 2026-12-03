@@ -78,8 +78,9 @@ struct ExcelLayoutTests {
         #expect(wrong.isEmpty, "\(wrong.count) rows unlike Excel's")
     }
 
-    /// Where Excel's text isn't what it draws: its picture of the sheet shows "##" here.
-    static let drawnOtherwise: Set<String> = ["LayoutCalibri.xlsx Formats C3"]
+    /// Where Excel's text isn't what it draws: its picture of the sheet shows "#"s here.
+    static let drawnOtherwise: Set<String> = ["LayoutCalibri.xlsx Formats C3", "LayoutHashes.xlsx Hashes I7",
+                                                 "LayoutHashes.xlsx Hashes I8", "LayoutHashes.xlsx Hashes J3"]
 
     @Test func cellsShowWhatExcelShows() throws {
         var wrong: [String] = []

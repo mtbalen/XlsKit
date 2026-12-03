@@ -339,6 +339,40 @@ def everything_else(book):
     s.cell(2, 2, 3)
 
 
+# Turned text: each angle (textRotation: 1-90 up, 91-180 down) in each alignment, in a few fonts.
+ANGLES = [1, 10, 20, 30, 45, 60, 75, 89, 90, 91, 100, 120, 135, 150, 165, 179, 180]
+TURNED_FONTS = [("Calibri 11", "Calibri", 11), ("Arial 10", "Arial", 10), ("Times 12", "Times New Roman", 12)]
+
+
+def turned(book):
+    places = [{}, {"vertical": "center"}, {"vertical": "top"}, {"horizontal": "center"}, {"horizontal": "right"},
+              {"horizontal": "left", "indent": 1}]
+    for name, face, size in TURNED_FONTS:
+        s = book.sheet(name, f"{column(len(places) - 1)}{len(ANGLES)}")
+        s.col(1, len(places), width=16)
+        for r, angle in enumerate(ANGLES):
+            s.row(r, height=90)
+            for c, place in enumerate(places):
+                s.cell(r, c, "Turned", book.style(font=f'<sz val="{size}"/><name val="{face}"/>',
+                                                  align={**place, "textRotation": angle}))
+
+
+# Numbers too wide for their column: the hashes formats with paddings show, and digits in columns narrower than one.
+HASH_WIDTHS = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12]
+HASH_FORMATS = ['_-£* #,##0.00_-;-£* #,##0.00_-;_-£* "-"??_-;_-@_-', '_(* #,##0.00_);_(* (#,##0.00);_(* "-"??_);_(@_)',
+                "_W0", "_W_W0", "_-0", "0_-", "0_W", "#,##0.00", "0", "?0", "0??", "* 0", "d mmmm yyyy", "General"]
+
+
+def hashes(book):
+    s = book.sheet("Hashes", f"{column(len(HASH_WIDTHS) - 1)}{2 * len(HASH_FORMATS)}")
+    for c, w in enumerate(HASH_WIDTHS):
+        s.col(c + 1, width=w)
+    for r, f in enumerate(HASH_FORMATS):
+        for k, v in enumerate([1234567.89, -1234567.89]):
+            for c in range(len(HASH_WIDTHS)):
+                s.cell(2 * r + k, c, 45000.75 if f.startswith("d ") else v, book.style(fmt=f))
+
+
 # The faces whose line height Excel is asked for, each at sizes large enough to give it to a thousandth.
 FACES = ["Calibri", "Calibri Light", "Aptos", "Aptos Narrow", "Aptos Display", "Arial", "Arial Narrow", "Arial Black",
          "Times New Roman", "Cambria", "Candara", "Consolas", "Constantia", "Corbel", "Courier New", "Garamond",
@@ -369,18 +403,26 @@ WIDTH_BOOKS = [("Calibri8", "Calibri", 8), ("Calibri9", "Calibri", 9), ("Calibri
                ("CourierNew10", "Courier New", 10), ("Verdana10", "Verdana", 10), ("Cambria11", "Cambria", 11),
                ("Tahoma10", "Tahoma", 10), ("Georgia11", "Georgia", 11), ("Helvetica12", "Helvetica", 12)]
 
+# Workbooks of cases only pictures settle. Excel answers each range from the workbook's active sheet when none is
+# activated (and activating one brings Excel forward), so a probe's other sheets must lay out as its first does.
+PROBES = [("Turned", "Calibri", 11), ("Hashes", "Calibri", 11)]
+
 
 def main(out):
     os.makedirs(out, exist_ok=True)
     cases = []
     only = set(sys.argv[2:])
-    chosen = [b for b in BOOKS + WIDTH_BOOKS + [("Faces", "Calibri", 11)] if not only or b[0] in only]
+    chosen = [b for b in BOOKS + WIDTH_BOOKS + [("Faces", "Calibri", 11)] + PROBES if not only or b[0] in only]
     if only:
         chosen.sort(key=lambda b: sys.argv[2:].index(b[0]))       # in the order asked
     for name, font, size in chosen:
         book = Book("Layout" + name, font, size)
         if name == "Faces":
             faces(book)
+        elif name == "Turned":
+            turned(book)
+        elif name == "Hashes":
+            hashes(book)
         elif (name, font, size) in WIDTH_BOOKS:
             widths(book)
         else:
@@ -388,7 +430,7 @@ def main(out):
         if name == "Calibri":
             everything_else(book)
         book.write(out)
-        pictures = (name, font, size) in BOOKS
+        pictures = (name, font, size) in BOOKS + PROBES
         cases.append({"workbook": book.name + ".xlsx", "pictures": pictures,
                       "sheets": [{"name": s.name, "range": f"A1:{s.last}"} for s in book.sheets]})
     json.dump(cases, open(os.path.join(out, "cases.json"), "w"), indent=1)

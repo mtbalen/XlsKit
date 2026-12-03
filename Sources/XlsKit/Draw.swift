@@ -94,7 +94,9 @@ extension XlsLayout {
     private func drawText(of cell: Cell, in context: CGContext, measure: inout Measure) {
         context.saveGState()
         defer { context.restoreGState() }
-        context.clip(to: cell.textFrame)
+        // Inside the gridline on its right, as Excel clips it.
+        context.clip(to: CGRect(x: cell.textFrame.minX, y: cell.textFrame.minY,
+                                width: max(0, cell.textFrame.width - 1), height: cell.textFrame.height))
         // Glyphs draw upwards: work in the frame's own space, its origin at the bottom left.
         let frame = cell.frame
         context.translateBy(x: frame.minX, y: frame.maxY)
@@ -103,30 +105,36 @@ extension XlsLayout {
         let rounded = measure.rounded
         var text = SetText(cell.runs, scale: cell.scale, rounded: rounded, paddings: cell.paddings, measure: &measure)
         if cell.rotation != 0 {
-            // Turned text: its box (the line from descent to ascent) turned, then set in the cell as Excel for the Mac
-            // sets it: two points under the cell's baseline, and against the side its foot is on (left as it rises to the right, or
-            // reads downwards; right as it reads upwards or falls to the right), unless it's centred or right-aligned.
+            // Turned text, set as Excel for the Mac sets it: its box (the line, its ascent and descent rounded to whole
+            // points) turned, and the box's corner where the line starts at its ascent placed on a whole point. The
+            // turned box's extents are rounded as Excel rounds them, and its insets grow with the turn: by the left
+            // inset (rounded, times the sine) at the bottom and across.
             let all = 0..<text.glyphs.count
             let angle = CGFloat(cell.rotation) * .pi / 180
-            let (c, s) = (cos(angle), sin(angle))
-            let box: [CGPoint] = [CGPoint(x: 0, y: -text.descent), CGPoint(x: text.width, y: -text.descent),
-                                  CGPoint(x: 0, y: text.ascent), CGPoint(x: text.width, y: text.ascent)]
-            let corners = box.map { (p: CGPoint) -> CGPoint in CGPoint(x: p.x * c - p.y * s, y: p.x * s + p.y * c) }
-            let xs = corners.map { $0.x }, ys = corners.map { $0.y }
-            let minX = xs.min()!, maxX = xs.max()!
-            let minY = ys.min()!, maxY = ys.max()!
+            let (c, s) = (abs(cos(angle)), abs(sin(angle)))
+            func whole(_ v: CGFloat) -> CGFloat { (v + 0.5 + 1e-9).rounded(.down) }
+            let ascent = text.ascent.rounded(), height = ascent + text.descent.rounded()
+            let width = text.width
+            let rising = cell.rotation > 0
             let leftInset = Self.leftInset(cell, measure: &measure)
-            let footLeft = (cell.rotation > 0 && cell.rotation < 90) || cell.rotation == -90
-            let x: CGFloat = switch cell.horizontal {
-            case .center: (frame.width - (maxX - minX)) / 2 - minX
-            case .right: frame.width - Self.rightInset - cell.indent - maxX
-            default: footLeft ? leftInset + cell.indent - minX : frame.width - Self.rightInset - 1 - maxX
+            let across = whole(leftInset * s + width * c + height * s)   // the turned box's width
+            let w = frame.width, h = frame.height
+            let left: CGFloat = switch cell.horizontal {
+            case .center: leftInset + ((w - leftInset - Self.rightInset - across) / 2).rounded(.down)
+            case .right: w - Self.rightInset - cell.indent - across
+            default: leftInset + cell.indent
             }
-            let y: CGFloat = switch cell.vertical {
-            case .top: frame.height - inset - maxY
-            case .center, .distributed: (frame.height - (maxY - minY)) / 2 - minY
-            case .bottom, .justify: cell.lift - 2 - minY
+            // The corner, measured down from the frame's top.
+            let cornerX = left + (rising ? 0 : whole(height * s))
+            let rise = rising ? whole(width * s) : 0               // the corner below the box's top
+            let cornerY: CGFloat = switch cell.vertical {
+            case .top: leftInset + rise
+            case .center, .distributed: ((h - width * s - height * c) / 2).rounded(.down) + rise
+            case .bottom, .justify: h - 1 - whole(leftInset * s) - whole(height * c) - (rising ? 0 : whole(width * s))
             }
+            // The line's start: down the ascent from the corner, turned. This context's y runs upwards.
+            let x = cornerX + ascent * sin(angle)
+            let y = (h - cornerY) - ascent * cos(angle)
             context.translateBy(x: x, y: y)
             context.rotate(by: angle)
             text.draw(all, at: .zero, in: context)
@@ -169,7 +177,12 @@ extension XlsLayout {
             case .left, .fill, .justify: leftInset + cell.indent
             case .center: cell.hashes ? ((frame.width - width) / 2).rounded(.down)
                 : ((frame.width + leftInset - Self.rightInset - width) / 2).rounded(cell.stacked ? .down : .toNearestOrAwayFromZero)
-            case .right: frame.width - Self.rightInset - cell.indent - width
+            case .right:
+                // Too wide for its room (a digit in a column narrower than one), it's centred, as in Excel for the Mac,
+                // but its end no further right than the cell's.
+                cell.number && width > room && !cell.wraps && !cell.hashes
+                    ? min(((frame.width + leftInset - Self.rightInset - width) / 2 + 0.5).rounded(.down), frame.width - width)
+                    : frame.width - Self.rightInset - cell.indent - width
             }
             // Stacked letters sit two points higher, as Excel for the Mac draws them.
             let baseline = bottom + CGFloat(lines.count - 1 - n) * (pitch + spread) + lift + (cell.stacked ? 2 : 0)
@@ -302,6 +315,38 @@ extension XlsLayout {
         let start = vertical ? min(line.from.y, line.to.y) : min(line.from.x, line.to.x)
         let end = vertical ? max(line.from.y, line.to.y) : max(line.from.x, line.to.x)
         let edge = vertical ? line.from.x : line.from.y
+        if line.style == "slantDashDot" {
+            // Excel for the Mac's slanted dash-dot: each dash a parallelogram between the edge and two points in, its
+            // inner side half a point in and its outer side a point further and two points on along the line, filled
+            // and outlined a point wide. A 9-point dash and a 3-point one, 3 points apart, every 18 points from the
+            // sheet's corner.
+            let low = start - 1.5, high = end - 0.5
+            let inner = edge - 0.5, outer = edge - 1.5
+            func point(_ along: CGFloat, _ across: CGFloat) -> CGPoint {
+                vertical ? CGPoint(x: across, y: along) : CGPoint(x: along, y: across)
+            }
+            context.saveGState()
+            let band = vertical ? CGRect(x: edge - 3, y: low - 0.5, width: 4, height: high - low + 1)
+                : CGRect(x: low - 0.5, y: edge - 3, width: high - low + 1, height: 4)
+            context.clip(to: band)
+            context.setFillColor(cgColor(line.color))
+            context.setLineWidth(1)
+            context.setLineDash(phase: 0, lengths: [])
+            var k = ((low - 12) / 18).rounded(.down)
+            while 18 * k - 0.5 <= high {
+                for (at, length) in [(18 * k - 0.5, CGFloat(9)), (18 * k + 11.5, CGFloat(3))] where at >= low - 0.01 && at <= high {
+                    let path = CGMutablePath()
+                    path.addLines(between: [point(at, inner), point(at + length, inner),
+                                            point(at + length + 2, outer), point(at + 2, outer)])
+                    path.closeSubpath()
+                    context.addPath(path)
+                    context.drawPath(using: .fillStroke)
+                }
+                k += 1
+            }
+            context.restoreGState()
+            return
+        }
         let dashes = Self.macDashes(line.style)
         let period = dashes.reduce(0, +)
         context.setLineDash(phase: period > 0 ? start.truncatingRemainder(dividingBy: period) : 0, lengths: dashes)

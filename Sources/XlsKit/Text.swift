@@ -12,6 +12,7 @@ struct SetText {
         let run: Int                    // which of `fonts`
         let character: Character?       // the character it starts, if it starts one
         let index: Int?                 // and that character's place in the runs' text
+        var padding = false             // a format's padding: a space that isn't trimmed from a line's end
     }
 
     var glyphs: [Glyph] = []
@@ -64,6 +65,7 @@ struct SetText {
                 }
                 for i in 0..<count {
                     var width = advances[i].width
+                    let padded = counts[indices[i]].flatMap { paddings[$0] } != nil
                     if let n = counts[indices[i]], let wide = paddings[n] {
                         // A padding: the width of the character it pads for.
                         let characters = Array(String(wide).utf16)
@@ -79,7 +81,7 @@ struct SetText {
                     if character == "\n" || character == "\r\n" || character == "\r" { width = 0 }
                     let advance = rounded ? width.rounded() : width
                     glyphs.append(Glyph(glyph: runGlyphs[i], advance: advance, run: fontIndex, character: character,
-                                        index: character == nil ? nil : counts[at]))
+                                        index: character == nil ? nil : counts[at], padding: padded))
                 }
             }
         }
@@ -128,7 +130,7 @@ struct SetText {
     /// The width of a line without the spaces at its end.
     func trimmedWidth(_ range: Range<Int>) -> CGFloat {
         var end = range.upperBound
-        while end > range.lowerBound, glyphs[end - 1].character == " " { end -= 1 }
+        while end > range.lowerBound, glyphs[end - 1].character == " ", !glyphs[end - 1].padding { end -= 1 }
         return width(range.lowerBound..<end)
     }
 
@@ -145,7 +147,7 @@ struct SetText {
             let startX = x
             while end < range.upperBound, glyphs[end].run == run {
                 let character = glyphs[end].character
-                if character != "\n", character != "\r\n", character != "\r" {
+                if character != "\n", character != "\r\n", character != "\r", !glyphs[end].padding {
                     ids.append(glyphs[end].glyph)
                     positions.append(CGPoint(x: x, y: origin.y + Self.shift(fonts[run].style, fonts[run].ct)))
                 }

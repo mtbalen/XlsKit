@@ -41,7 +41,8 @@ struct ExcelPictureTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         var placed = 0, total = 0
         var off: [String] = []
-        for (name, excel, layout) in try ExcelLayoutTests.layouts() {
+        // Turned text has its own test (ExcelTurnedTests): a turned word's box isn't where it starts.
+        for (name, excel, layout) in try ExcelLayoutTests.layouts() where !name.hasPrefix("LayoutTurned") {
             guard let picture = excel.picture, let pdf = layout.pdf() else { continue }
             let mine = folder.appendingPathComponent(picture)
             try pdf.write(to: mine)

@@ -85,6 +85,8 @@ public struct XlsLayout: Sendable {
         var lift: CGFloat = 0
         /// Whether the text is a number's "####": Excel centres it on the cell without its insets.
         var hashes = false
+        /// Whether it shows a number: one too wide for its room, though not "#"s, is centred.
+        var number = false
         /// Spaces in the text that a format's `_x` put there, by character, and the character each is as wide as.
         var paddings: [Int: Character] = [:]
     }
@@ -337,13 +339,22 @@ public struct XlsLayout: Sendable {
                 if isGeneralFormat, case .number = here.value {
                     // One character fewer than the column's width in characters where the file sets it, and at most
                     // ten where it doesn't; never fewer than one.
+                    // A minus sign is one of a column's characters (not of the eleven General keeps to anyway).
                     let wide = merge == nil ? widthInCharacters[c - top.column] ?? 11 : 11
-                    cellOptions.generalCharacters = min(options.generalCharacters, max(1, Int(wide.rounded(.down)) - 1))
+                    let negative = if case .number(let n) = here.value, n < 0 { true } else { false }
+                    let columnRoom = max(1, Int(wide.rounded(.down)) - 1)
+                    cellOptions.generalCharacters = min(options.generalCharacters, negative ? max(1, columnRoom - 1) : columnRoom)
                     shown = sheet.shown(of: here, options: cellOptions, formats: &formats)
-                    // So is one General gives as "#"s itself: Excel fills the cell with them.
+                    // Unless that leaves it nothing to show but "#"s: then the sign has the room the number would.
+                    if negative, shown.text.dropFirst().allSatisfy({ $0 == "#" }), cellOptions.generalCharacters < min(options.generalCharacters, columnRoom) {
+                        cellOptions.generalCharacters = min(options.generalCharacters, columnRoom)
+                        shown = sheet.shown(of: here, options: cellOptions, formats: &formats)
+                    }
+                    // So is one General gives as "#"s itself: Excel fills the cell with them, without the sign.
+                    let digits = shown.text.hasPrefix("-") ? shown.text.dropFirst() : Substring(shown.text)
                     tooWide = (cellOptions.generalCharacters > 1
                         && measure.width(Parsed.unmarked(shown.text), cellFont) > frame.width - pad)
-                        || (!shown.text.isEmpty && shown.text.allSatisfy { $0 == "#" })
+                        || (!digits.isEmpty && digits.allSatisfy { $0 == "#" })
                 }
                 var textFont = cellFont
                 if let color = shown.color { textFont.color = color }
@@ -379,6 +390,11 @@ public struct XlsLayout: Sendable {
                 let stacked = alignment.rotation == 255
                 // Stacked letters are centred unless the cell says otherwise.
                 if stacked, alignment.horizontal == nil || alignment.horizontal == "general" { horizontal = .center }
+                // Turned text in General alignment sits on the side its foot is on: right when it falls to the right,
+                // and when it reads straight upwards.
+                if rotation < 0 && rotation != -90 || rotation == 90, horizontal == .left, alignment.horizontal == nil || alignment.horizontal == "general" {
+                    horizontal = .right
+                }
                 let wraps = alignment.wrapText || horizontal == .justify || stacked
                 let indent = CGFloat(alignment.indent) * digit * pixel
                 let room2 = frame.width - 2 * inset - indent
@@ -445,16 +461,31 @@ public struct XlsLayout: Sendable {
                             scale = CGFloat(points / size)
                         }
                     } else if isNumber, isGeneral ? tooWide : (rest ?? wide) > frame.width - pad - indent {
-                        // Numbers don't spill: as many "#" as fit, centred; General's keep one, others none.
+                        // Numbers don't spill: as many "#" as fit, centred; General's keep one, others none. Where
+                        // the format pads (`_x`), its place is left blank, a "#" wide, as Excel for the Mac draws it
+                        // (its text has a "#" there all the same).
                         let one = measure.width("#", textFont)
                         let count = one > 0 ? max(isGeneral ? 1 : 0, Int((frame.width - pad) / one)) : 1
+                        var blanks: [Int: Character] = [:]
+                        if !isGeneral, runs.count == 1 {
+                            // The text's characters in order, the fill not among them.
+                            var at = 0
+                            for (i, _) in runs[0].text.enumerated() where at < count {
+                                if let fill = fillAt, i >= fill.offset, i < fill.offset + fill.count { continue }
+                                if paddings[i] != nil { blanks[at] = "#" }
+                                at += 1
+                            }
+                        }
                         runs = [Run(text: String(repeating: "#", count: count), font: textFont)]
                         horizontal = .center
                         hashes = true
                         fillAt = nil
-                        paddings = [:]
-                    } else if !isNumber, merge == nil, horizontal != .fill, wide > room2 {
-                        // Text spills over empty neighbours: rightwards from the left, leftwards from the right.
+                        paddings = blanks
+                    } else if !isNumber, merge == nil, horizontal != .fill,
+                              wide > (excel == .mac ? frame.width - XlsLayout.leftInset(textFont, measure: &measure) - 1 - indent : room2) {
+                        // Text spills over empty neighbours: rightwards from the left, leftwards from the right. On the
+                        // Mac, only text that would reach the gridline on its cell's right: what doesn't stays in its
+                        // cell, its border drawn.
                         let need = wide - room2
                         var rightNeed = horizontal == .right ? 0 : horizontal == .center ? need / 2 : need
                         var leftNeed = horizontal == .right ? need : horizontal == .center ? need / 2 : 0
@@ -487,6 +518,7 @@ public struct XlsLayout: Sendable {
                                  vertical: vertical, wraps: wraps, indent: indent, rotation: rotation, stacked: stacked,
                                  scale: scale, fill: fill, hasComment: hasComment, fillAt: fillAt, room: spillRoom))
                 laid[laid.count - 1].hashes = hashes
+                laid[laid.count - 1].number = isNumber
                 laid[laid.count - 1].paddings = paddings
             }
         }
@@ -811,9 +843,18 @@ struct Measure {
 
     mutating func width(_ text: String, _ font: XlsLayout.Font) -> CGFloat {
         guard !text.isEmpty else { return 0 }
+        let key = Measured(text: text, font: font, rounded: rounded)
+        if let known = widths[key] { return known }
         let rounded = self.rounded
-        return SetText([XlsLayout.Run(text: text, font: font)], rounded: rounded, measure: &self).width
+        let width = SetText([XlsLayout.Run(text: text, font: font)], rounded: rounded, measure: &self).width
+        // Sheets repeat their text: each width is set once (a sheet of distinct text keeps a bounded few).
+        if widths.count > 50_000 { widths.removeAll(keepingCapacity: true) }
+        widths[key] = width
+        return width
     }
+
+    private struct Measured: Hashable { let text: String; let font: XlsLayout.Font; let rounded: Bool }
+    private var widths: [Measured: CGFloat] = [:]
 }
 
 func cgColor(_ rgb: UInt32, alpha: CGFloat = 1) -> CGColor {
