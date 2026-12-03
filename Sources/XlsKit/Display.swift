@@ -1,0 +1,86 @@
+import Foundation
+
+extension XlsSheet {
+    /// The format code a cell is shown with, built-in ones that follow the computer's settings as `options` has them.
+    public func numberFormat(of cell: XlsCell, options: XlsDisplayOptions = .init()) -> String {
+        let styles = book.styles
+        let id = styles.cellFormats.indices.contains(cell.style) ? styles.cellFormats[cell.style].numberFormatID : 0
+        if styles.numberFormats[id] == nil {
+            if id == 14 { return options.shortDate }
+            if id == 22 { return options.shortDate + " " + options.shortTime }
+        }
+        return styles.numberFormat(forStyle: cell.style)
+    }
+
+    /// The cell as Excel shows it: its value in its number format ("1,234.50", "3 May 2024", "12%", "TRUE").
+    /// Text wider than its column isn't cut, and a number too wide isn't shown as "####".
+    public func text(of cell: XlsCell, options: XlsDisplayOptions = .init()) -> String {
+        var formats: [Int: Parsed] = [:]
+        return text(of: cell, options: options, formats: &formats)
+    }
+
+    /// The same, with the formats parsed so far by style, for many cells at once.
+    func text(of cell: XlsCell, options: XlsDisplayOptions, formats: inout [Int: Parsed]) -> String {
+        switch cell.value {
+        case .empty: return ""
+        case .bool(let flag): return flag ? "TRUE" : "FALSE"
+        case .error(let error): return error
+        case .text(let text) where cell.style == 0: return text
+        default: break
+        }
+        let parsed: Parsed
+        if let known = formats[cell.style] { parsed = known } else {
+            parsed = Parsed.of(numberFormat(of: cell, options: options))
+            formats[cell.style] = parsed
+        }
+        switch cell.value {
+        case .text(let text): return parsed.text(text)
+        case .number(let number): return parsed.number(number, date1904: book.date1904)
+        default: return ""
+        }
+    }
+
+    /// The text of the cell at a place, "" where there's none.
+    public func text(at reference: XlsCellReference, options: XlsDisplayOptions = .init()) -> String {
+        cell(at: reference).map { text(of: $0, options: options) } ?? ""
+    }
+
+    /// A number shown as a date or time, as a `Date` in UTC (Excel's dates have no time zone); nil for anything else.
+    public func date(of cell: XlsCell) -> Date? {
+        guard case .number(let serial) = cell.value, XlsNumberFormat.isDate(numberFormat(of: cell)) else { return nil }
+        return XlsNumberFormat.date(fromSerial: serial, date1904: book.date1904)
+    }
+
+    /// The cells' text in rows and columns, every place in the block filled ("" for none): the used range by default.
+    public func grid(_ range: XlsRange? = nil, options: XlsDisplayOptions = .init()) -> [[String]] {
+        guard let range = range ?? usedRange else { return [] }
+        let width = range.columns.count
+        var out: [[String]] = []
+        out.reserveCapacity(range.rows.count)
+        var formats: [Int: Parsed] = [:]
+        var next = rows.firstIndex { $0.index >= range.first.row } ?? rows.count
+        for r in range.rows {
+            var line = [String](repeating: "", count: width)
+            if next < rows.count, rows[next].index == r {
+                for cell in rows[next].cells where range.columns.contains(cell.reference.column) {
+                    line[cell.reference.column - range.first.column] = text(of: cell, options: options, formats: &formats)
+                }
+                next += 1
+            }
+            out.append(line)
+        }
+        return out
+    }
+
+    /// The sheet as CSV (RFC 4180, lines ended "\r\n"), each cell as Excel shows it, as Excel saves CSV.
+    public func csv(_ range: XlsRange? = nil, separator: Character = ",", options: XlsDisplayOptions = .init()) -> String {
+        grid(range, options: options).map { line in
+            line.map { field in
+                guard field.contains(separator) || field.contains("\"") || field.contains("\n") || field.contains("\r") else {
+                    return field
+                }
+                return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            }.joined(separator: String(separator))
+        }.map { $0 + "\r\n" }.joined()
+    }
+}
