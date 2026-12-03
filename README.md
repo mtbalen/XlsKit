@@ -17,9 +17,13 @@ and each cell's value shown as Excel shows it. DocxKit's and MsgKit's sibling.
   decimals rounded as Excel rounds them (2.675 to two places is 2.68), percentages, scientific, fractions (`# ?/?`),
   sections for negatives, zero and text, conditions (`[<1000]`), currency symbols (`[$€-407]`), literal text,
   dates and times in every part (`dddd d mmmm yyyy`, `h:mm AM/PM`, `[h]:mm:ss`, `mm:ss.0`), the 1900 and 1904
-  date systems, and Excel's 29 February 1900. General shows numbers in eleven characters as Excel does. Built-in
-  formats that follow the computer's settings (the short date) follow `XlsDisplayOptions` (`.unitedKingdom` gives
-  15/03/2023). `sheet.grid()` gives a block's text in rows and columns, and `sheet.csv()` the sheet as Excel saves CSV.
+  date systems, and Excel's 29 February 1900. **Checked against Excel itself**: 9,654 values in custom, built-in and
+  General formats, each the same as Excel shows it (see below). `sheet.grid()` gives a block's text in rows and
+  columns, and `sheet.csv()` the sheet as Excel saves CSV.
+- **Shows what follows the computer as you choose**: Excel shows some built-in formats (the short date, times,
+  currency) and the system long date and time (`[$-F800]`, `[$-F400]`) as the computer is set up, and General in as
+  many characters as its column holds. `XlsDisplayOptions` says how: `.unitedStates` (the default) and
+  `.unitedKingdom` (15/03/2023, £, 18:00) are given, as Excel shows them.
 - **Dates**: `sheet.date(of: cell)` gives a cell shown as a date as a `Date` (in UTC: Excel's dates have no zone);
   `XlsNumberFormat.date(fromSerial:)` and `serial(from:)` convert either way.
 - **Reads only what's wanted.** With `sheets: .onDemand` the workbook, its strings and styles are read first, and each
@@ -78,11 +82,30 @@ references off Excel's sheet (past row 1,048,576 or column XFD), string and styl
 format codes past any Excel allows are passed over or cut short. The tests include workbooks whose parts are damaged
 at random, and format codes made at random.
 
+## Checked against Excel
+
+`Tests/XlsKitTests/Fixtures/ExcelFormats.json` is Excel's own answer: Excel for the Mac opened a workbook of 52 values
+(dates, times, small, huge, negative, rounding cases, text) in 140 custom formats, the 50 built-in ones, and General
+at seven column widths, and gave each cell's text through AppleScript. Every case is compared, and all 9,654 come out
+the same, but for these, left out with their reasons:
+
+- Fills (`* `, `*-`) repeat a character across the column, which text without a column doesn't have (312 custom
+  cases and the four accounting built-ins).
+- General's minus sign in a column narrower than General's 11 characters: it's narrower than a digit, so whether it
+  takes a digit's place goes by the pixel.
+
+Some of what Excel does that the standard doesn't say, found this way: a negative number that rounds to nothing loses
+its sign (`0.00`), but a mixed fraction keeps it (`-0    `); fractions are the last convergent that fits, not the
+closest (π in `??/??` is 22/7); the exponent is a multiple of the placeholders before the point (`01.23E+6` in
+`00.00E+0`); a format of one elapsed unit (`[s]`) counts negative and huge values too; built-in 47 is `mm:ss.0`, and
+39 and 40 have a space before their `;`, as 37 and 38 do; a section of only a colour or condition shows General.
+
 ## Notes on Excel's files
 
 - Shared formulas are stored once, in the first cell of their block; every other cell has only the block's number.
   Each is written out here as Excel shows it in that cell, its relative references moved (`A1*$B$1` three rows down
   is `A4*$B$1`). Text in quotes, sheet names and structured references (`Table1[Amount]`) are left as they are.
+- Built-in number formats (ids below 50) are Excel's whatever a file lists for them, as Excel takes them.
 - Excel writes a note beside each threaded comment, for versions without threads. Where a cell has a thread, the
   thread is its comment and the note is left out.
 - A theme colour's tint is applied in HLS, as Excel describes it. Excel's own swatches don't all come out of one

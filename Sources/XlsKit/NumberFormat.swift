@@ -11,13 +11,22 @@ public enum XlsNumberFormat {
         8: "$#,##0.00_);[Red]($#,##0.00)", 9: "0%", 10: "0.00%", 11: "0.00E+00", 12: "# ?/?", 13: "# ??/??",
         14: "m/d/yyyy", 15: "d-mmm-yy", 16: "d-mmm", 17: "mmm-yy", 18: "h:mm AM/PM", 19: "h:mm:ss AM/PM",
         20: "h:mm", 21: "h:mm:ss", 22: "m/d/yyyy h:mm",
-        37: "#,##0 ;(#,##0)", 38: "#,##0 ;[Red](#,##0)", 39: "#,##0.00;(#,##0.00)", 40: "#,##0.00;[Red](#,##0.00)",
+        37: "#,##0 ;(#,##0)", 38: "#,##0 ;[Red](#,##0)", 39: "#,##0.00 ;(#,##0.00)", 40: "#,##0.00 ;[Red](#,##0.00)",
         41: #"_(* #,##0_);_(* \(#,##0\);_(* "-"_);_(@_)"#,
         42: #"_("$"* #,##0_);_("$"* \(#,##0\);_("$"* "-"_);_(@_)"#,
         43: #"_(* #,##0.00_);_(* \(#,##0.00\);_(* "-"??_);_(@_)"#,
         44: #"_("$"* #,##0.00_);_("$"* \(#,##0.00\);_("$"* "-"??_);_(@_)"#,
-        45: "mm:ss", 46: "[h]:mm:ss", 47: "mmss.0", 48: "##0.0E+0", 49: "@",
+        45: "mm:ss", 46: "[h]:mm:ss", 47: "mm:ss.0", 48: "##0.0E+0", 49: "@",
+        // Ids the standard keeps for East Asian formats, which Excel elsewhere shows as its short date or a time.
+        27: "m/d/yyyy", 28: "m/d/yyyy", 29: "m/d/yyyy", 30: "m/d/yyyy", 31: "m/d/yyyy", 32: "h:mm:ss", 33: "h:mm:ss",
+        34: "h:mm:ss", 35: "h:mm:ss", 36: "m/d/yyyy",   // 47 is "mmss.0" in the standard, a slip
     ]
+
+    /// The code a built-in format has where the computer's settings are these: Excel shows the short date (14),
+    /// the currency formats and some times as the computer is set up.
+    public static func code(forID id: Int, options: XlsDisplayOptions = .unitedStates) -> String? {
+        options.builtInFormats[id] ?? builtIn[id]
+    }
 
     /// Whether a format shows numbers as dates or times.
     public static func isDate(_ code: String) -> Bool {
@@ -25,14 +34,25 @@ public enum XlsNumberFormat {
     }
 
     /// The value as a cell with this format shows it.
-    public static func format(_ value: XlsValue, code: String, date1904: Bool = false) -> String {
+    public static func format(_ value: XlsValue, code: String, date1904: Bool = false,
+                              options: XlsDisplayOptions = .unitedStates) -> String {
         switch value {
         case .empty: return ""
         case .bool(let flag): return flag ? "TRUE" : "FALSE"
         case .error(let error): return error
-        case .text(let text): return Parsed.of(code).text(text)
-        case .number(let number): return Parsed.of(code).number(number, date1904: date1904)
+        case .text(let text): return Parsed.of(resolve(code, options)).text(text)
+        case .number(let number):
+            return Parsed.of(resolve(code, options)).number(number, date1904: date1904, room: options.generalCharacters)
         }
+    }
+
+    /// A code that stands for the computer's own long date (`[$-F800]`) or time (`[$-F400]`), as `options` has them.
+    static func resolve(_ code: String, _ options: XlsDisplayOptions) -> String {
+        guard code.contains("[$-") else { return code }
+        let upper = code.uppercased()
+        if upper.contains("[$-F800]") { return options.systemLongDate }
+        if upper.contains("[$-F400]") { return options.systemTime }
+        return code
     }
 
     /// A day count as a date: days since 1899-12-30 (1900 system, from 1900-03-01 on; Excel takes 1900 to be a leap
@@ -58,21 +78,43 @@ public enum XlsNumberFormat {
     }
 }
 
-/// How cells are shown, where Excel goes by the computer's settings.
+/// How cells are shown where Excel goes by the computer's settings, or by the width of the column.
 public struct XlsDisplayOptions: Sendable {
-    /// The short date (built-in format 14, and the date in 22): "m/d/yyyy" in the United States, "dd/mm/yyyy" in the
-    /// United Kingdom.
-    public var shortDate: String
-    /// Built-in format 22's time, after the short date.
-    public var shortTime: String
+    /// Built-in formats as these settings show them, by id, where they differ from the United States' (`builtIn`).
+    public var builtInFormats: [Int: String]
+    /// What `[$-F800]` stands for: the computer's long date.
+    public var systemLongDate: String
+    /// What `[$-F400]` stands for: the computer's time.
+    public var systemTime: String
+    /// The most characters General shows a number in, the minus sign apart. Excel fits General to its column: 11 is
+    /// the most it ever shows (and what a column of Excel for Windows' standard width holds); a column of Excel for
+    /// the Mac's standard width holds 10, a narrower one fewer.
+    public var generalCharacters: Int
 
-    public init(shortDate: String = "m/d/yyyy", shortTime: String = "h:mm") {
-        self.shortDate = shortDate
-        self.shortTime = shortTime
+    public init(builtInFormats: [Int: String] = [:], systemLongDate: String = "dddd, mmmm d, yyyy",
+                systemTime: String = "h:mm:ss AM/PM", generalCharacters: Int = 11) {
+        self.builtInFormats = builtInFormats
+        self.systemLongDate = systemLongDate
+        self.systemTime = systemTime
+        self.generalCharacters = max(1, min(generalCharacters, 11))
     }
 
+    /// Excel in English (United States): the built-in formats as the standard gives them.
     public static let unitedStates = XlsDisplayOptions()
-    public static let unitedKingdom = XlsDisplayOptions(shortDate: "dd/mm/yyyy")
+
+    /// Excel in English (United Kingdom), as Excel for the Mac set up for the United Kingdom shows them.
+    public static let unitedKingdom = XlsDisplayOptions(builtInFormats: [
+        5: "£#,##0_);(£#,##0)", 6: "£#,##0_);[Red](£#,##0)", 7: "£#,##0.00_);(£#,##0.00)",
+        8: "£#,##0.00_);[Red](£#,##0.00)",
+        14: "dd/mm/yyyy", 15: "dd-mmm-yy", 16: "dd-mmm", 17: "mmm-yy", 18: "h:mm am/pm", 19: "h:mm:ss am/pm",
+        20: "hh:mm", 21: "hh:mm:ss", 22: "dd/mm/yyyy hh:mm",
+        27: "dd/mm/yyyy", 28: "dd/mm/yyyy", 29: "dd/mm/yyyy", 30: "dd/mm/yyyy", 31: "dd/mm/yyyy",
+        32: "hh:mm:ss", 33: "hh:mm:ss", 34: "hh:mm:ss", 35: "hh:mm:ss", 36: "dd/mm/yyyy",
+        41: #"_-* #,##0_-;\-* #,##0_-;_-* "-"_-;_-@_-"#,
+        42: #"_-"£"* #,##0_-;\-"£"* #,##0_-;_-"£"* "-"_-;_-@_-"#,
+        43: #"_-* #,##0.00_-;\-* #,##0.00_-;_-* "-"??_-;_-@_-"#,
+        44: #"_-"£"* #,##0.00_-;\-"£"* #,##0.00_-;_-"£"* "-"??_-;_-@_-"#,
+    ], systemLongDate: "dddd, d mmmm yyyy", systemTime: "hh:mm:ss")
 }
 
 // MARK: Parsing
@@ -80,6 +122,9 @@ public struct XlsDisplayOptions: Sendable {
 /// A format code read into its sections, once: formatting a column of a million cells parses its code once.
 struct Parsed: Sendable {
     let sections: [Section]
+    /// The sections numbers are shown with, and the one for text: the fourth, or a last one with "@" in it.
+    let numeric: [Section]
+    let textSection: Section?
 
     struct Section: Sendable {
         var tokens: [Token] = []
@@ -152,6 +197,17 @@ struct Parsed: Sendable {
         }
         sections.append(Self.section(current))
         self.sections = Array(sections.prefix(4))
+        var numeric = self.sections
+        var textSection: Section?
+        let textOnly: (Section) -> Bool = { $0.hasText && !$0.hasDigits && !$0.isDate && !$0.isGeneral }
+        if numeric.count == 4 {
+            textSection = numeric.removeLast()
+        } else if let last = numeric.last, textOnly(last) {
+            // "0.00;@": the last section is for text, and numbers have the rest ("@" alone: General).
+            textSection = numeric.removeLast()
+        }
+        self.numeric = numeric
+        self.textSection = textSection
     }
 
     static let colors: Set<String> = ["black", "blue", "cyan", "green", "magenta", "red", "white", "yellow"]
@@ -290,6 +346,12 @@ struct Parsed: Sendable {
             }
             tokens[i] = minute ? .minute(n) : .month(n)
         }
+        // A section of nothing but a colour or a condition ("[Red][<=100]") shows General; one of nothing at all
+        // shows nothing.
+        if tokens.isEmpty, !chars.isEmpty {
+            tokens = [.general]
+            section.isGeneral = true
+        }
         section.tokens = tokens
         return section
     }
@@ -305,9 +367,8 @@ struct Parsed: Sendable {
     // MARK: Choosing a section
 
     func text(_ text: String) -> String {
-        // The fourth section is for text; a single section with "@" in it is too. Otherwise text shows as it is.
-        let section: Section? = sections.count == 4 ? sections[3] : sections.first { $0.hasText && !$0.hasDigits && !$0.isDate }
-        guard let section else { return text }
+        // The text section, if there is one; otherwise text shows as it is.
+        guard let section = textSection else { return text }
         var out = ""
         for token in section.tokens {
             switch token {
@@ -319,19 +380,15 @@ struct Parsed: Sendable {
         return out
     }
 
-    func number(_ value: Double, date1904: Bool) -> String {
+    func number(_ value: Double, date1904: Bool, room: Int = 11) -> String {
         guard value.isFinite else { return "#NUM!" }
-        var numeric = sections
-        if numeric.count == 4 { numeric.removeLast() }
-        // A format whose only section is text ("@") shows numbers as General.
-        if numeric.count == 1, numeric[0].hasText, !numeric[0].hasDigits, !numeric[0].isDate {
-            return Self.general(value)
-        }
+        // A format with only a text section ("@") shows numbers as General.
+        guard !numeric.isEmpty else { return Self.general(value, room: room) }
         let (section, signed) = choose(value, numeric)
-        guard let section else { return Self.general(value) }
+        guard let section else { return Self.general(value, room: room) }
         let v = signed ? value : abs(value)
         if section.isDate { return Self.date(v, section, date1904: date1904) }
-        return Self.render(v, section)
+        return Self.render(v, section, room: room)
     }
 
     /// The section a number is shown with, and whether its minus sign is shown (not in a section for negatives).
@@ -362,23 +419,51 @@ struct Parsed: Sendable {
 
     // MARK: General
 
-    /// Excel's General: up to 11 characters, the sign apart; scientific past 10^11 and below 10^-4.
-    static func general(_ value: Double) -> String {
+    /// Excel's General: the number in at most `room` characters (11 at most), the minus sign apart. Written out in
+    /// full where it fits; else rounded to fit, unless that shows fewer significant digits than scientific would
+    /// ("0.0000001" in 9 characters, "1E-07" in 7; "1.23457E+11" in 11).
+    static func general(_ value: Double, room: Int = 11) -> String {
         guard value.isFinite else { return "#NUM!" }
         if value == 0 { return "0" }
+        let n = max(1, min(room, 11))
         let sign = value < 0 ? "-" : ""
         let digits = Digits(abs(value))
         let e = digits.point - 1
-        if e >= -4, e <= 10 {
-            let decimals = max(0, e < 0 ? 9 : 9 - e)
-            let rounded = digits.rounded(decimals)
-            let (whole, fraction) = rounded.fixed(decimals)
-            if whole.count <= 11 {
+        func significant(_ text: String) -> Int {
+            text.drop { $0 == "0" || $0 == "." }.filter(\.isNumber).count
+        }
+        // Fixed: as many decimals as the room leaves.
+        var fixed: String?
+        let integerDigits = max(1, e + 1)
+        if integerDigits <= n {
+            let decimals = max(0, n - integerDigits - 1)
+            let (whole, fraction) = digits.rounded(decimals).fixed(decimals)
+            if whole.count <= n {
                 let trimmed = String(fraction.reversed().drop { $0 == "0" }.reversed())
-                return sign + (whole.isEmpty ? "0" : whole) + (trimmed.isEmpty ? "" : "." + trimmed)
+                fixed = (whole.isEmpty ? "0" : whole) + (trimmed.isEmpty ? "" : "." + trimmed)
             }
         }
-        return sign + scientific(digits, decimals: 5, trim: true, exponentDigits: 2)
+        // Scientific: a mantissa in what the exponent ("E+11", "E-100") leaves.
+        var science: String?
+        var exponent = e
+        for _ in 0..<2 {
+            let power = String(abs(exponent))
+            let exponentText = "E" + (exponent < 0 ? "-" : "+") + (power.count < 2 ? "0" + power : power)
+            let left = n - exponentText.count
+            guard left >= 1 else { break }
+            let decimals = left >= 3 ? left - 2 : 0
+            let mantissa = digits.shifted(-exponent).rounded(decimals)
+            if mantissa.point > 1 { exponent += 1; continue }   // 9.99… rounded up to 10
+            let (whole, fraction) = mantissa.fixed(decimals)
+            let trimmed = String(fraction.reversed().drop { $0 == "0" }.reversed())
+            science = (whole.isEmpty ? "0" : whole) + (trimmed.isEmpty ? "" : "." + trimmed) + exponentText
+            break
+        }
+        if let fixed, science == nil || significant(fixed) >= significant(String(science!.prefix { $0 != "E" })) {
+            return sign + fixed
+        }
+        if let science { return sign + science }
+        return String(repeating: "#", count: n)
     }
 
     static func scientific(_ digits: Digits, decimals: Int, trim: Bool, exponentDigits: Int) -> String {
@@ -394,25 +479,27 @@ struct Parsed: Sendable {
 
     // MARK: Numbers
 
-    static func render(_ value: Double, _ section: Section) -> String {
+    static func render(_ value: Double, _ section: Section, room: Int = 11) -> String {
         let tokens = section.tokens
         let negative = value < 0
         var v = abs(value)
         if section.isGeneral {
             var out = negative ? "-" : ""
             for token in tokens {
-                if case .literal(let text) = token { out += text } else if case .general = token { out += general(v) }
+                if case .literal(let text) = token { out += text } else if case .general = token { out += general(v, room: room) }
             }
             return out
         }
         guard section.hasDigits else {
-            // Only literals ("-" for zero in accounting formats): nothing of the number shows but its sign.
+            // Only literals ("-" for zero in accounting formats): nothing of the number shows but its sign. An empty
+            // section shows nothing at all.
             var out = ""
             for token in tokens { if case .literal(let text) = token { out += text } }
-            return (negative ? "-" : "") + out
+            return tokens.isEmpty ? "" : (negative ? "-" : "") + out
         }
         if let slash = tokens.firstIndex(of: .slash), fraction(tokens, slash) != nil {
-            return (negative ? "-" : "") + renderFraction(v, tokens, slash)
+            let (text, zero) = renderFraction(v, tokens, slash)
+            return (negative && !zero ? "-" : "") + text
         }
 
         let exponentAt = tokens.firstIndex { if case .exponent = $0 { true } else { false } }
@@ -444,16 +531,22 @@ struct Parsed: Sendable {
 
         var digits = Digits(v)
         var exponent = 0
+        var zeroMantissa = false
         if exponentAt != nil {
+            // The exponent is a multiple of the placeholders before the point, as Excel has it: one, any power;
+            // three, engineering ("12.3E+3"); two, even powers ("01.23E+6", "12.35E+2", "50.00E-2"). Rounding a
+            // mantissa up past its places moves the exponent on.
             let n = max(1, integerPlaces.count)
             if v != 0 {
                 let e = digits.point - 1
-                exponent = integerPlaces.contains("#") && n > 1 ? Int((Double(e) / Double(n)).rounded(.down)) * n : e - (n - 1)
-                digits = digits.shifted(-exponent).rounded(decimals)
-                if !(integerPlaces.contains("#") && n > 1), digits.point > n {
-                    exponent += 1
+                exponent = Int((Double(e) / Double(n)).rounded(.down)) * n
+                digits = Digits(v).shifted(-exponent).rounded(decimals)
+                if digits.point > n {
+                    exponent += n
                     digits = Digits(v).shifted(-exponent).rounded(decimals)
                 }
+            } else {
+                zeroMantissa = true
             }
         } else {
             digits = digits.rounded(decimals)
@@ -474,7 +567,8 @@ struct Parsed: Sendable {
             } else if fromRight < wholeDigits.count {
                 text = String(wholeDigits[wholeDigits.count - 1 - fromRight])
             } else {
-                switch integerPlaces[k] {
+                // Zero in scientific shows every place as "0" ("000.0E+0").
+                switch zeroMantissa ? "0" : integerPlaces[k] {
                 case "0": text = "0"
                 case "?": text = " "
                 default: text = ""
@@ -529,8 +623,9 @@ struct Parsed: Sendable {
             }
         }
         if totalPlaces == 0, pointAt == nil, exponentAt == nil { out = whole + out }
-        // Excel keeps the sign of a negative number that rounds to nothing ("-0.00").
-        return (negative ? "-" : "") + out
+        // A negative number that rounds to nothing loses its sign ("0.00", not "-0.00").
+        let zero = whole.allSatisfy { $0 == "0" } && fractionDigits.allSatisfy { $0 == "0" }
+        return (negative && !zero ? "-" : "") + out
     }
 
     /// For a fraction: the placeholders of its whole part, numerator and denominator (a number, or placeholders).
@@ -572,25 +667,40 @@ struct Parsed: Sendable {
                         denominator: denominator, fixed: fixed, end: end)
     }
 
-    static func renderFraction(_ value: Double, _ tokens: [Token], _ slash: Int) -> String {
-        guard let f = fraction(tokens, slash) else { return general(value) }
-        var whole = f.wholeEnd != nil ? value.rounded(.down) : 0
-        let rest = value - whole
-        var numerator: Double, denominator: Double
+    /// A fraction, and whether nothing of the number shows (so no minus sign either).
+    static func renderFraction(_ value: Double, _ tokens: [Token], _ slash: Int) -> (String, Bool) {
+        guard let f = fraction(tokens, slash) else { return (general(value), value == 0) }
+        let mixed = f.wholeEnd != nil
+        var whole = 0.0, numerator: Double, denominator: Double
         if let fixed = f.fixed, fixed > 0 {
             denominator = Double(fixed)
-            numerator = (rest * denominator).rounded()
+            if mixed {
+                whole = value.rounded(.down)
+                numerator = ((value - whole) * denominator).rounded()
+                if numerator >= denominator { whole += 1; numerator -= denominator }
+            } else {
+                numerator = (value * denominator).rounded()
+            }
         } else {
-            (numerator, denominator) = approximate(rest, maxDenominator: pow(10, Double(min(f.denominator.count, 7))) - 1)
+            let (p, q) = approximate(value, maxDenominator: pow(10, Double(min(f.denominator.count, 7))) - 1)
+            denominator = q
+            if mixed {
+                whole = (p / q).rounded(.down)
+                numerator = p - whole * q
+            } else {
+                numerator = p
+            }
         }
-        if numerator >= denominator, f.wholeEnd != nil { whole += 1; numerator -= denominator }
-        let blankFraction = numerator == 0 && f.wholeEnd != nil
-        if numerator == 0, f.wholeEnd == nil { denominator = f.fixed.map(Double.init) ?? 1 }
-        func pad(_ number: Double, _ places: [Character], left: Bool) -> String {
-            let text = number == 0 && places.first != "0" && places.count > 0 ? "" : String(Int(number))
+        // An improper fraction's numerator past what Excel holds shows as "#"s: 2^31 for a denominator worked out,
+        // and for a fixed one far less (somewhere between 4,938, shown, and 180,000, not; 65,535 is taken).
+        if !mixed, numerator > (f.fixed != nil ? 65_535 : 2_147_483_647) {
+            return (String(repeating: "#", count: 11), false)
+        }
+        let blankFraction = numerator == 0 && mixed
+        func pad(_ number: Double, _ places: [Character], showZero: Bool) -> String {
+            let text = number == 0 && !showZero && places.first != "0" && !places.isEmpty ? "" : integer((number))
             if text.count >= places.count { return text }
-            let padding = places.dropLast(text.count).map { $0 == "0" ? "0" : $0 == "?" ? " " : "" }.joined()
-            return left ? padding + text : text + padding
+            return places.dropLast(text.count).map { $0 == "0" ? "0" : $0 == "?" ? " " : "" }.joined() + text
         }
         var out = ""
         var i = 0
@@ -601,9 +711,10 @@ struct Parsed: Sendable {
                 if blankFraction {
                     out += String(repeating: " ", count: f.numerator.count + 1 + max(f.denominator.count, String(f.fixed ?? 0).count))
                 } else {
-                    out += pad(numerator, f.numerator, left: true) + "/"
+                    // Without a whole part, a numerator of 0 is shown ("0/1").
+                    out += pad(numerator, f.numerator, showZero: !mixed) + "/"
                     if let fixed = f.fixed { out += String(fixed) } else {
-                        let d = String(Int(denominator))
+                        let d = integer((denominator))
                         out += d + String(repeating: " ", count: max(0, f.denominator.count - d.count))
                     }
                 }
@@ -616,7 +727,7 @@ struct Parsed: Sendable {
             case .digit:
                 if !wholeDone, let wholeEnd = f.wholeEnd, i < wholeEnd {
                     let places = f.whole
-                    let text = whole == 0 && numerator != 0 ? "" : String(Int(whole))
+                    let text = whole == 0 && numerator != 0 ? "" : integer((whole))
                     out += text.count >= places.count ? text : places.dropLast(text.count).map { $0 == "0" ? "0" : $0 == "?" ? " " : "" }.joined() + text
                     wholeDone = true
                     i = wholeEnd
@@ -626,28 +737,36 @@ struct Parsed: Sendable {
             }
             i += 1
         }
-        return out
+        // A mixed fraction keeps a minus sign though nothing shows ("-0    "); "0/1" without a whole part doesn't.
+        return (out, !mixed && numerator == 0)
     }
 
-    /// The closest fraction with a denominator no larger than this (continued fractions, then the best semiconvergent).
-    static func approximate(_ x: Double, maxDenominator: Double) -> (Double, Double) {
-        guard x > 0, maxDenominator >= 1 else { return (0, 1) }
-        var (p0, q0, p1, q1) = (0.0, 1.0, 1.0, 0.0)
-        var rest = x
-        for _ in 0..<64 {
-            let a = rest.rounded(.down)
-            let q2 = q0 + a * q1
-            if q2 > maxDenominator {
-                let k = ((maxDenominator - q0) / q1).rounded(.down)
-                let (pa, qa) = (p0 + k * p1, q0 + k * q1)
-                return abs(x - pa / qa) < abs(x - p1 / q1) ? (pa, qa) : (p1, q1)
-            }
-            (p0, q0, p1, q1) = (p1, q1, p0 + a * p1, q2)
-            let fraction = rest - a
-            if fraction < 1e-12 { break }
-            rest = 1 / fraction
+    /// A whole number's digits, however large (an `Int` can't hold 1e300).
+    static func integer(_ value: Double) -> String {
+        let (whole, _) = Digits(value.rounded()).fixed(0)
+        return whole.isEmpty ? "0" : whole
+    }
+
+    /// The fraction Excel shows for x with a denominator no larger than this: the last convergent of its continued
+    /// fraction that fits, not the closest fraction there is (π in "??/??" is 22/7, not 311/99).
+    static func approximate(_ x: Double, maxDenominator limit: Double) -> (Double, Double) {
+        guard x.isFinite, x >= 0, limit >= 1 else { return (0, 1) }
+        var b = x
+        var (p2, p1, p) = (0.0, 1.0, 0.0)
+        var (q2, q1, q) = (1.0, 0.0, 0.0)
+        var steps = 0
+        while q1 < limit, steps < 64 {
+            let a = b.rounded(.down)
+            p = a * p1 + p2
+            q = a * q1 + q2
+            if b - a < 0.000_000_05 { break }
+            b = 1 / (b - a)
+            (p2, p1) = (p1, p)
+            (q2, q1) = (q1, q)
+            steps += 1
         }
-        return (p1, q1)
+        if q > limit { if q1 > limit { (p, q) = (p2, q2) } else { (p, q) = (p1, q1) } }
+        return q > 0 ? (p, q) : (0, 1)
     }
 
     // MARK: Dates
@@ -657,9 +776,35 @@ struct Parsed: Sendable {
     static let dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 
     static func date(_ value: Double, _ section: Section, date1904: Bool) -> String {
+        let tokens = section.tokens
+        // A count of one unit alone ("[s]", "[mm]") is a number: negative or past 9999 alike, rounded to the unit.
+        let parts = tokens.filter { isDatePart($0) || $0 == .subsecond(1) || $0 == .subsecond(2) || $0 == .subsecond(3) }
+        if parts.count == 1 {
+            let perDay: Double? = switch parts[0] {
+            case .elapsedHours: 24
+            case .elapsedMinutes: 1440
+            case .elapsedSeconds: 86400
+            default: nil
+            }
+            if let perDay {
+                // Rounded to the second, then whole minutes or hours counted, as Excel does.
+                let seconds = (abs(value) * 86400).rounded(.toNearestOrAwayFromZero)
+                let count = (seconds / (86400 / perDay)).rounded(.down)
+                var out = count > 0 && value < 0 ? "-" : ""
+                for token in tokens {
+                    switch token {
+                    case .literal(let text): out += text
+                    case .elapsedHours(let n), .elapsedMinutes(let n), .elapsedSeconds(let n):
+                        let digits = integer(count)
+                        out += String(repeating: "0", count: max(0, n - digits.count)) + digits
+                    default: break
+                    }
+                }
+                return out
+            }
+        }
         // Excel shows a date it can't (before its epoch, after 9999) as hashes.
         guard value >= 0, value < 2_958_466 else { return String(repeating: "#", count: 11) }
-        let tokens = section.tokens
         let precision = tokens.reduce(0) { if case .subsecond(let n) = $1 { max($0, n) } else { $0 } }
         let unit = pow(10, Double(precision))
         let ticks = (value * 86400 * unit).rounded()
@@ -710,12 +855,9 @@ struct Parsed: Sendable {
                 out += "." + digits.prefix(n)
             case .ampm(let style):
                 let pm = hour >= 12
-                if style.count == 3 {
-                    let letter = pm ? "P" : "A"
-                    out += style.first!.isLowercase ? letter.lowercased() : letter
-                } else {
-                    out += pm ? "PM" : "AM"
-                }
+                let lower = style.first?.isLowercase ?? false
+                let text = style.count == 3 ? (pm ? "P" : "A") : (pm ? "PM" : "AM")
+                out += lower ? text.lowercased() : text
             default: break
             }
         }

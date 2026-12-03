@@ -55,7 +55,7 @@ import Testing
         let sheet = try Made.read(data).sheets[0]
         #expect(sheet.text(at: XlsCellReference("A1")!) == "3/15/2023")
         #expect(sheet.text(at: XlsCellReference("A1")!, options: .unitedKingdom) == "15/03/2023")
-        #expect(sheet.text(at: XlsCellReference("B1")!, options: .unitedKingdom) == "15/03/2023 6:00")
+        #expect(sheet.text(at: XlsCellReference("B1")!, options: .unitedKingdom) == "15/03/2023 06:00")
     }
 
     @Test func sharedFormulasAreExpanded() throws {

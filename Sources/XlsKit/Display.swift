@@ -5,11 +5,9 @@ extension XlsSheet {
     public func numberFormat(of cell: XlsCell, options: XlsDisplayOptions = .init()) -> String {
         let styles = book.styles
         let id = styles.cellFormats.indices.contains(cell.style) ? styles.cellFormats[cell.style].numberFormatID : 0
-        if styles.numberFormats[id] == nil {
-            if id == 14 { return options.shortDate }
-            if id == 22 { return options.shortDate + " " + options.shortTime }
-        }
-        return styles.numberFormat(forStyle: cell.style)
+        // Built-in ids are Excel's whatever the file says they are (some writers list them), shown as `options` has.
+        if let code = XlsNumberFormat.code(forID: id, options: options) { return code }
+        return styles.numberFormats[id] ?? "General"
     }
 
     /// The cell as Excel shows it: its value in its number format ("1,234.50", "3 May 2024", "12%", "TRUE").
@@ -30,12 +28,12 @@ extension XlsSheet {
         }
         let parsed: Parsed
         if let known = formats[cell.style] { parsed = known } else {
-            parsed = Parsed.of(numberFormat(of: cell, options: options))
+            parsed = Parsed.of(XlsNumberFormat.resolve(numberFormat(of: cell, options: options), options))
             formats[cell.style] = parsed
         }
         switch cell.value {
         case .text(let text): return parsed.text(text)
-        case .number(let number): return parsed.number(number, date1904: book.date1904)
+        case .number(let number): return parsed.number(number, date1904: book.date1904, room: options.generalCharacters)
         default: return ""
         }
     }
