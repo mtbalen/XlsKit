@@ -86,8 +86,10 @@ at random, and format codes made at random.
 
 `Tests/XlsKitTests/Fixtures/ExcelFormats.json` is Excel's own answer: Excel for the Mac opened a workbook of 52 values
 (dates, times, small, huge, negative, rounding cases, text) in 140 custom formats, the 50 built-in ones, and General
-at seven column widths, and gave each cell's text through AppleScript. Every case is compared, and all 9,654 come out
-the same, but for these, left out with their reasons:
+at seven column widths, and gave each cell's text through AppleScript. `scripts/format-oracle/run.sh` asks again
+(the cases are in `scripts/format-oracle/cases.py`): on another Excel, or another language and region, it writes
+that Excel's answer in place of this one. Every case is compared, and all 9,654 come out the same, but for these,
+left out with their reasons:
 
 - Fills (`* `, `*-`) repeat a character across the column, which text without a column doesn't have (312 custom
   cases and the four accounting built-ins).
