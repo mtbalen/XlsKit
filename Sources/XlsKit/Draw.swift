@@ -81,8 +81,13 @@ extension XlsLayout {
     static let rightInset: CGFloat = 3
     /// And from its left: a quarter of its font's digit, rounded up, the digit rounded to a point.
     static func leftInset(_ cell: Cell, measure: inout Measure) -> CGFloat {
-        guard var font = cell.runs.first?.font else { return 2 }
-        font.size *= Double(cell.scale)
+        guard let font = cell.runs.first?.font else { return 2 }
+        return leftInset(font, scale: cell.scale, measure: &measure)
+    }
+
+    static func leftInset(_ font: Font, scale: CGFloat = 1, measure: inout Measure) -> CGFloat {
+        var font = font
+        font.size *= Double(scale)
         return (measure.width("0", font).rounded() / 4).rounded(.up)
     }
 
@@ -96,18 +101,46 @@ extension XlsLayout {
         context.scaleBy(x: 1, y: -1)
         let inset = Self.textInset
         let rounded = measure.rounded
-        let text = SetText(cell.runs, scale: cell.scale, rounded: rounded, measure: &measure)
+        var text = SetText(cell.runs, scale: cell.scale, rounded: rounded, paddings: cell.paddings, measure: &measure)
         if cell.rotation != 0 {
+            // Turned text: its box (the line from descent to ascent) turned, then set in the cell as Excel for the Mac
+            // sets it: two points under the cell's baseline, and against the side its foot is on (left as it rises to the right, or
+            // reads downwards; right as it reads upwards or falls to the right), unless it's centred or right-aligned.
             let all = 0..<text.glyphs.count
-            context.translateBy(x: frame.width / 2, y: frame.height / 2)
-            context.rotate(by: CGFloat(cell.rotation) * .pi / 180)
-            text.draw(all, at: CGPoint(x: -text.width / 2, y: -(text.ascent - text.descent) / 2), in: context)
+            let angle = CGFloat(cell.rotation) * .pi / 180
+            let (c, s) = (cos(angle), sin(angle))
+            let box: [CGPoint] = [CGPoint(x: 0, y: -text.descent), CGPoint(x: text.width, y: -text.descent),
+                                  CGPoint(x: 0, y: text.ascent), CGPoint(x: text.width, y: text.ascent)]
+            let corners = box.map { (p: CGPoint) -> CGPoint in CGPoint(x: p.x * c - p.y * s, y: p.x * s + p.y * c) }
+            let xs = corners.map { $0.x }, ys = corners.map { $0.y }
+            let minX = xs.min()!, maxX = xs.max()!
+            let minY = ys.min()!, maxY = ys.max()!
+            let leftInset = Self.leftInset(cell, measure: &measure)
+            let footLeft = (cell.rotation > 0 && cell.rotation < 90) || cell.rotation == -90
+            let x: CGFloat = switch cell.horizontal {
+            case .center: (frame.width - (maxX - minX)) / 2 - minX
+            case .right: frame.width - Self.rightInset - cell.indent - maxX
+            default: footLeft ? leftInset + cell.indent - minX : frame.width - Self.rightInset - 1 - maxX
+            }
+            let y: CGFloat = switch cell.vertical {
+            case .top: frame.height - inset - maxY
+            case .center, .distributed: (frame.height - (maxY - minY)) / 2 - minY
+            case .bottom, .justify: cell.lift - 2 - minY
+            }
+            context.translateBy(x: x, y: y)
+            context.rotate(by: angle)
+            text.draw(all, at: .zero, in: context)
             return
         }
         // Wrapped within the insets: wider than the room Excel fits the row's height to, so a row can have a line
         // more than it shows, as in Excel.
         let leftInset = Self.leftInset(cell, measure: &measure)
         let room = frame.width - leftInset - Self.rightInset - cell.indent
+        // A format's fill reaches the right inset: what follows it sits there, as in Excel.
+        if let fill = cell.fillAt, fill.count > 0, !cell.wraps, let last = text.glyphs.lastIndex(where: { $0.index == fill.offset + fill.count - 1 }) {
+            let spare = room - text.width
+            if spare > 0 { text.glyphs[last].advance += spare }
+        }
         let lines = cell.wraps ? text.lines(width: max(1, room)) : [0..<text.glyphs.count]
         // Lines as Excel for the Mac sets them: each as high as its row would fit one (the point more a row of
         // several lines has isn't between them), its baseline the descent, rounded, and a point above its bottom.
@@ -122,8 +155,8 @@ extension XlsLayout {
         case .top: frame.height - block
         case .center: centred
         case .bottom: 0
-        case .justify:
-            if lines.count == 1 { centred }
+        case .justify, .distributed:
+            if lines.count == 1 { cell.vertical == .justify ? frame.height - block : centred }
             else if block >= frame.height { frame.height - block }
             else {
                 // The lines spread over the height, the first at the top and the last at the bottom.
@@ -135,11 +168,26 @@ extension XlsLayout {
             let x: CGFloat = switch cell.horizontal {
             case .left, .fill, .justify: leftInset + cell.indent
             case .center: cell.hashes ? ((frame.width - width) / 2).rounded(.down)
-                : ((frame.width + leftInset - Self.rightInset - width) / 2).rounded(.down)
+                : ((frame.width + leftInset - Self.rightInset - width) / 2).rounded(cell.stacked ? .down : .toNearestOrAwayFromZero)
             case .right: frame.width - Self.rightInset - cell.indent - width
             }
-            let baseline = bottom + CGFloat(lines.count - 1 - n) * (pitch + spread) + lift
-            text.draw(line, at: CGPoint(x: x, y: baseline), in: context)
+            // Stacked letters sit two points higher, as Excel for the Mac draws them.
+            let baseline = bottom + CGFloat(lines.count - 1 - n) * (pitch + spread) + lift + (cell.stacked ? 2 : 0)
+            // Justified, every line but the last reaches across: its spaces share the room it leaves, a point at a
+            // time, the first spaces taking any over.
+            var spaces: [Int: CGFloat] = [:]
+            if cell.horizontal == .justify, n < lines.count - 1 {
+                var end = line.upperBound
+                while end > line.lowerBound, text.glyphs[end - 1].character == " " { end -= 1 }
+                let gaps = (line.lowerBound..<end).filter { text.glyphs[$0].character == " " }
+                let extra = (room - width).rounded(.down)
+                if !gaps.isEmpty, extra > 0 {
+                    let each = (extra / CGFloat(gaps.count)).rounded(.down)
+                    let over = Int(extra) - Int(each) * gaps.count
+                    for (k, gap) in gaps.enumerated() { spaces[gap] = each + (k < over ? 1 : 0) }
+                }
+            }
+            text.draw(line, at: CGPoint(x: x, y: baseline), extra: spaces, in: context)
         }
     }
 
@@ -199,10 +247,14 @@ extension XlsLayout {
         context.setLineCap(.butt)
         for line in lines {
             context.setStrokeColor(cgColor(line.color))
+            let vertical = line.from.x == line.to.x, horizontal = line.from.y == line.to.y
+            if excel == .mac, vertical || horizontal {
+                strokeAsMac(line, vertical: vertical, in: context)
+                continue
+            }
             context.setLineDash(phase: 0, lengths: Self.dashes(line.style))
             if line.style == "double" {
                 // Two thin lines with a gap: across the edge, a point either side of it.
-                let vertical = line.from.x == line.to.x
                 let offset: CGFloat = 0.75
                 context.setLineWidth(0.75)
                 for side in [-offset, offset] {
@@ -214,6 +266,50 @@ extension XlsLayout {
                 context.setLineWidth(line.width)
                 context.strokeLineSegments(between: [line.from, line.to])
             }
+        }
+    }
+
+    /// Where Excel for the Mac puts a line across its edge, in whole points before (and after) it: thin lines in the
+    /// point before the edge, medium in the two before, thick in two before and one after, double in the point
+    /// before and the one after the next.
+    static func macBands(_ style: String) -> [(from: CGFloat, to: CGFloat)] {
+        switch style {
+        case "medium", "mediumDashed", "mediumDashDot", "mediumDashDotDot": [(-2, 0)]
+        case "thick", "slantDashDot": [(-2, 1)]
+        case "double": [(-1, 0), (1, 2)]
+        default: [(-1, 0)]
+        }
+    }
+
+    /// Excel for the Mac's dashes, in points, from its pictures: the patterns run from a point before the sheet's
+    /// edge, so a line's dashes fall where they would there.
+    static func macDashes(_ style: String) -> [CGFloat] {
+        switch style {
+        case "hair": [1, 1]
+        case "dotted": [2, 2]
+        case "dashed": [3, 1]
+        case "mediumDashed": [9, 3]
+        case "dashDot", "mediumDashDot": [9, 3, 3, 3]
+        case "dashDotDot", "mediumDashDotDot": [9, 3, 3, 3, 3, 3]
+        case "slantDashDot": [11, 1, 5, 1]
+        default: []
+        }
+    }
+
+    private func strokeAsMac(_ line: Line, vertical: Bool, in context: CGContext) {
+        // Along the line: from a point before its start, so corners meet.
+        let start = vertical ? min(line.from.y, line.to.y) : min(line.from.x, line.to.x)
+        let end = vertical ? max(line.from.y, line.to.y) : max(line.from.x, line.to.x)
+        let edge = vertical ? line.from.x : line.from.y
+        let dashes = Self.macDashes(line.style)
+        let period = dashes.reduce(0, +)
+        context.setLineDash(phase: period > 0 ? start.truncatingRemainder(dividingBy: period) : 0, lengths: dashes)
+        for band in Self.macBands(line.style) {
+            let middle = edge + (band.from + band.to) / 2
+            context.setLineWidth(band.to - band.from)
+            let a = vertical ? CGPoint(x: middle, y: start - 1) : CGPoint(x: start - 1, y: middle)
+            let b = vertical ? CGPoint(x: middle, y: end) : CGPoint(x: end, y: middle)
+            context.strokeLineSegments(between: [a, b])
         }
     }
 
@@ -262,7 +358,7 @@ extension XlsLayout {
             case .right: "flex-end"
             }
             let align = switch cell.vertical {
-            case .top: "flex-start"; case .center: "center"; case .bottom: "flex-end"; case .justify: "space-between"
+            case .top: "flex-start"; case .center: "center"; case .bottom: "flex-end"; case .justify, .distributed: "space-between"
             }
             let textAlign = switch cell.horizontal {
             case .left, .fill: "left"; case .center: "center"; case .right: "right"; case .justify: "justify"
@@ -279,7 +375,22 @@ extension XlsLayout {
                 if offset != 0 { shift = ";position:relative;left:\(pt(offset))pt" }
             }
             let rotate = cell.rotation != 0 ? ";transform:rotate(\(-cell.rotation)deg);white-space:nowrap" : ""
-            var spans = cell.runs.map { "<span style=\"\(css($0.font, scale: cell.scale))\">\(Self.escape($0.text))</span>" }.joined()
+            // A format's padding: its character, hidden, so the space is as wide as it.
+            func escaped(_ text: String, from base: Int) -> String {
+                guard !cell.paddings.isEmpty else { return Self.escape(text) }
+                var out = ""
+                for (n, character) in text.enumerated() {
+                    if let wide = cell.paddings[base + n] {
+                        out += "<span style=\"visibility:hidden\">\(Self.escape(String(wide)))</span>"
+                    } else { out += Self.escape(String(character)) }
+                }
+                return out
+            }
+            var base = 0
+            var spans = cell.runs.map { run -> String in
+                defer { base += run.text.count }
+                return "<span style=\"\(css(run.font, scale: cell.scale))\">\(escaped(run.text, from: base))</span>"
+            }.joined()
             var inner = cell.wraps ? "width:100%" : ""
             if let at = cell.fillAt, cell.runs.count == 1 {
                 // A format's fill takes whatever room the browser's font leaves.
@@ -288,9 +399,9 @@ extension XlsLayout {
                 let filler = String(text[min(at.offset, text.count)..<min(at.offset + at.count, text.count)])
                 let after = String(text[min(at.offset + at.count, text.count)...])
                 let repeated = String(repeating: filler.first.map(String.init) ?? " ", count: 400)
-                spans = "<span style=\"\(style)\">\(Self.escape(before))</span>"
+                spans = "<span style=\"\(style)\">\(escaped(before, from: 0))</span>"
                     + "<span style=\"\(style);flex:1 1 0;overflow:hidden\">\(Self.escape(repeated))</span>"
-                    + "<span style=\"\(style)\">\(Self.escape(after))</span>"
+                    + "<span style=\"\(style)\">\(escaped(after, from: at.offset + at.count))</span>"
                 inner = "width:100%;display:flex"
             }
             return "<div style=\"position:absolute;left:\(pt(box.minX))pt;top:\(pt(box.minY))pt;width:\(pt(box.width))pt;height:\(pt(box.height))pt;"

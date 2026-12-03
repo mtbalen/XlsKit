@@ -49,9 +49,9 @@ public struct XlsLayout: Sendable {
     /// Where text goes across its box: Excel's General already settled (numbers right, text left, TRUE and errors
     /// centred).
     public enum Horizontal: String, Sendable { case left, center, right, justify, fill }
-    /// Where text sits up and down a cell. `justify` spreads its lines from top to bottom (one line is centred, and
-    /// lines that overflow start at the top), as Excel does for justified and distributed.
-    public enum Vertical: String, Sendable { case top, center, bottom, justify }
+    /// Where text sits up and down a cell. `justify` and `distributed` spread its lines from top to bottom, and
+    /// lines that overflow start at the top; one line is at the top when justified and in the middle when distributed.
+    public enum Vertical: String, Sendable { case top, center, bottom, justify, distributed }
 
     public struct Cell: Sendable {
         public let reference: XlsCellReference
@@ -85,6 +85,8 @@ public struct XlsLayout: Sendable {
         var lift: CGFloat = 0
         /// Whether the text is a number's "####": Excel centres it on the cell without its insets.
         var hashes = false
+        /// Spaces in the text that a format's `_x` put there, by character, and the character each is as wide as.
+        var paddings: [Int: Character] = [:]
     }
 
     /// A line drawn: a border or a gridline.
@@ -128,10 +130,9 @@ public struct XlsLayout: Sendable {
     }
     public let excel: Excel
 
-    /// What wrapped text leaves of its column's width: Excel for the Mac's measured eight points, or the insets.
-    var wrapMargin: CGFloat { excel == .mac ? 8 : 2 * Self.textInset }
-
     public static let gridLineColor: UInt32 = 0xD9D9D9
+    /// Excel for the Mac's gridlines, a little darker.
+    public static let macGridLineColor: UInt32 = 0xD4D4D4
     public static let headingFill: UInt32 = 0xF2F2F2
     public static let headingText: UInt32 = 0x595959
     public static let headingLine: UInt32 = 0xC8C8C8
@@ -215,6 +216,7 @@ public struct XlsLayout: Sendable {
                 var lines = 1
                 if alignment.wrapText, block.columns.contains(cell.reference.column) {
                     let text = Parsed.unmarked(sheet.shown(of: cell, options: options, formats: &fitFormats).text)
+                    // Excel for the Mac fits a row to its text wrapped narrower than it draws it: eight points in.
                     let room = columns[cell.reference.column - block.first.column].size - (excel == .mac ? 8 : 2 * Self.textInset)
                         - CGFloat(alignment.indent) * digit * pixel
                     let runs = cell.richText.map { $0.runs.map { Run(text: $0.text, font: Self.font($0.font, theme: theme, default: cellFont)) } }
@@ -338,8 +340,10 @@ public struct XlsLayout: Sendable {
                     let wide = merge == nil ? widthInCharacters[c - top.column] ?? 11 : 11
                     cellOptions.generalCharacters = min(options.generalCharacters, max(1, Int(wide.rounded(.down)) - 1))
                     shown = sheet.shown(of: here, options: cellOptions, formats: &formats)
-                    tooWide = cellOptions.generalCharacters > 1
-                        && measure.width(Parsed.unmarked(shown.text), cellFont) > frame.width - pad
+                    // So is one General gives as "#"s itself: Excel fills the cell with them.
+                    tooWide = (cellOptions.generalCharacters > 1
+                        && measure.width(Parsed.unmarked(shown.text), cellFont) > frame.width - pad)
+                        || (!shown.text.isEmpty && shown.text.allSatisfy { $0 == "#" })
                 }
                 var textFont = cellFont
                 if let color = shown.color { textFont.color = color }
@@ -366,52 +370,89 @@ public struct XlsLayout: Sendable {
                 let vertical: Vertical = switch alignment.vertical ?? "bottom" {
                 case "top": .top
                 case "center": .center
-                case "justify", "distributed": .justify
+                case "justify": .justify
+                case "distributed": .distributed
                 default: .bottom
                 }
                 let rotation = alignment.rotation == 255 ? 0
                     : alignment.rotation > 90 ? -(alignment.rotation - 90) : alignment.rotation
                 let stacked = alignment.rotation == 255
+                // Stacked letters are centred unless the cell says otherwise.
+                if stacked, alignment.horizontal == nil || alignment.horizontal == "general" { horizontal = .center }
                 let wraps = alignment.wrapText || horizontal == .justify || stacked
                 let indent = CGFloat(alignment.indent) * digit * pixel
                 let room2 = frame.width - 2 * inset - indent
 
                 var runs: [Run]
                 var fillAt: (offset: Int, count: Int)?
+                var paddings: [Int: Character] = [:]
+                var rest: CGFloat? = nil                    // with a fill, the width of the rest
                 var spillRoom: CGRect?
                 if let rich = here.richText, shown.fill == nil, Parsed.unmarked(shown.text) == rich.text {
                     runs = rich.runs.map { Run(text: $0.text, font: Self.font($0.font, theme: theme, default: cellFont)) }
                 } else {
-                    // A fill takes the room the rest leaves.
-                    if let character = shown.fill, let mark = shown.text.firstIndex(of: Parsed.fillMark) {
-                        let rest = Parsed.unmarked(shown.text)
-                        let spare = room2 - measure.width(rest, textFont)
+                    var (text, padded, fillOffset) = Parsed.laidOut(shown.text)
+                    paddings = padded
+                    // A fill takes the room the rest leaves, the rest measured with its paddings as wide as they pad.
+                    if let character = shown.fill, let at = fillOffset {
+                        var measured = Array(text)
+                        for (i, wide) in paddings { measured[i] = wide }
+                        // Excel for the Mac fills what its insets leave.
+                        let room = excel == .mac
+                            ? frame.width - XlsLayout.leftInset(textFont, measure: &measure) - XlsLayout.rightInset - indent : room2
+                        rest = measure.width(String(measured), textFont)
+                        let spare = room - rest!
                         let one = measure.width(String(character), textFont)
                         let count = one > 0 && spare > 0 ? min(Int(spare / one), 1000) : 0
-                        fillAt = (shown.text.distance(from: shown.text.startIndex, to: mark), count)
-                        shown.text = shown.text.replacingOccurrences(of: String(Parsed.fillMark),
-                                                                     with: String(repeating: character, count: count))
+                        fillAt = (at, count)
+                        let index = text.index(text.startIndex, offsetBy: at)
+                        text.insert(contentsOf: String(repeating: character, count: count), at: index)
+                        paddings = Dictionary(uniqueKeysWithValues: paddings.map { ($0.key >= at ? $0.key + count : $0.key, $0.value) })
                         horizontal = .left
                     }
-                    runs = [Run(text: Parsed.unmarked(shown.text), font: textFont)]
+                    runs = [Run(text: text, font: textFont)]
                 }
-                if stacked { runs = runs.map { Run(text: $0.text.map(String.init).joined(separator: "\n"), font: $0.font) } }
+                if stacked {
+                    runs = runs.map { Run(text: $0.text.map(String.init).joined(separator: "\n"), font: $0.font) }
+                    paddings = [:]
+                }
 
                 var scale: CGFloat = 1
                 var textFrame = frame
                 var hashes = false
                 if !wraps, rotation == 0 {
-                    let wide = runs.reduce(0) { $0 + measure.width($1.text, $1.font) }
+                    var wide = runs.reduce(0) { $0 + measure.width($1.text, $1.font) }
+                    if !paddings.isEmpty, runs.count == 1 {
+                        var measured = Array(runs[0].text)
+                        for (i, character) in paddings where i < measured.count { measured[i] = character }
+                        wide = measure.width(String(measured), runs[0].font)
+                    }
                     if alignment.shrinkToFit, wide > room2, wide > 0 {
                         scale = max(0.1, room2 / wide)
-                    } else if isNumber, isGeneral ? tooWide : wide > frame.width - pad - indent {
-                        // Numbers don't spill: as many "#" as fit, centred.
+                        if excel == .mac, let size = runs.map(\.font.size).max(), size > 0 {
+                            // Excel for the Mac shrinks to a whole point size, the largest that fits.
+                            let room = frame.width - pad - indent
+                            var points = max(1, (size * Double(scale)).rounded(.down))
+                            func width(at points: Double) -> CGFloat {
+                                runs.reduce(0) { total, run in
+                                    var font = run.font
+                                    font.size = run.font.size * points / size
+                                    return total + measure.width(run.text, font)
+                                }
+                            }
+                            while points < size, width(at: points + 1) <= room { points += 1 }
+                            while points > 1, width(at: points) > room { points -= 1 }
+                            scale = CGFloat(points / size)
+                        }
+                    } else if isNumber, isGeneral ? tooWide : (rest ?? wide) > frame.width - pad - indent {
+                        // Numbers don't spill: as many "#" as fit, centred; General's keep one, others none.
                         let one = measure.width("#", textFont)
-                        let count = one > 0 ? max(1, Int((frame.width - pad) / one)) : 1
+                        let count = one > 0 ? max(isGeneral ? 1 : 0, Int((frame.width - pad) / one)) : 1
                         runs = [Run(text: String(repeating: "#", count: count), font: textFont)]
                         horizontal = .center
                         hashes = true
                         fillAt = nil
+                        paddings = [:]
                     } else if !isNumber, merge == nil, horizontal != .fill, wide > room2 {
                         // Text spills over empty neighbours: rightwards from the left, leftwards from the right.
                         let need = wide - room2
@@ -440,11 +481,13 @@ public struct XlsLayout: Sendable {
                     let times = one > 0 ? max(1, min(Int(room2 / one), 1000)) : 1
                     runs = Array(repeating: runs, count: times).flatMap { $0 }
                     horizontal = .left
+                    paddings = [:]
                 }
                 laid.append(Cell(reference: reference, frame: frame, textFrame: textFrame, runs: runs, horizontal: horizontal,
                                  vertical: vertical, wraps: wraps, indent: indent, rotation: rotation, stacked: stacked,
                                  scale: scale, fill: fill, hasComment: hasComment, fillAt: fillAt, room: spillRoom))
                 laid[laid.count - 1].hashes = hashes
+                laid[laid.count - 1].paddings = paddings
             }
         }
         // Each row's baseline: its deepest font's descent, rounded, and a point; never above the Normal font's.
@@ -471,27 +514,52 @@ public struct XlsLayout: Sendable {
                 func edge(_ e: XlsBorder.Edge?, _ inside: Bool, _ from: CGPoint, _ to: CGPoint) {
                     guard let e, e.style != "none", !inside else { return }
                     let color = e.color.flatMap { XlsColor.resolve($0, theme: theme) } ?? 0
-                    borders.append(Line(from: from, to: to, style: e.style, color: color, width: Self.lineWidth(e.style)))
+                    borders.append(Line(from: from, to: to, style: e.style, color: color, width: Self.lineWidth(e.style) / 0.75 * pixel))
                 }
                 edge(border.left, merge.map { c > $0.first.column } ?? false, CGPoint(x: b.minX, y: b.minY), CGPoint(x: b.minX, y: b.maxY))
                 edge(border.right, merge.map { c < $0.last.column } ?? false, CGPoint(x: b.maxX, y: b.minY), CGPoint(x: b.maxX, y: b.maxY))
                 edge(border.top, merge.map { r > $0.first.row } ?? false, CGPoint(x: b.minX, y: b.minY), CGPoint(x: b.maxX, y: b.minY))
                 edge(border.bottom, merge.map { r < $0.last.row } ?? false, CGPoint(x: b.minX, y: b.maxY), CGPoint(x: b.maxX, y: b.maxY))
+                // Diagonals cross the cell, or the merged block from its first cell.
+                if border.diagonalUp || border.diagonalDown, merge.map({ $0.first == XlsCellReference(row: r, column: c) }) ?? true {
+                    let whole = merge.map(box) ?? b
+                    if border.diagonalUp {
+                        edge(border.diagonal, false, CGPoint(x: whole.minX, y: whole.maxY), CGPoint(x: whole.maxX, y: whole.minY))
+                    }
+                    if border.diagonalDown {
+                        edge(border.diagonal, false, CGPoint(x: whole.minX, y: whole.minY), CGPoint(x: whole.maxX, y: whole.maxY))
+                    }
+                }
+            }
+        }
+        // Text spilling over a cell's edge hides the border there, as it does the gridline.
+        if !spans.isEmpty {
+            var hidden: [(x: CGFloat, top: CGFloat, bottom: CGFloat)] = []
+            for span in spans where span.from < span.to {
+                for c in span.from..<span.to {
+                    let b = box(span.row, c)
+                    hidden.append((b.maxX, b.minY, b.maxY))
+                }
+            }
+            borders.removeAll { line in
+                line.from.x == line.to.x && hidden.contains { $0.x == line.from.x && min(line.from.y, line.to.y) >= $0.top
+                    && max(line.from.y, line.to.y) <= $0.bottom }
             }
         }
         self.borders = borders
 
         // Gridlines: between places, but not across a fill, inside a merged block or under spilled text.
         var grid: [Line] = []
+        let gridColor = excel == .mac ? Self.macGridLineColor : Self.gridLineColor
         if sheet.showsGridLines {
             var spilled = Set<Int>()                        // a place whose right edge has text over it
             for span in spans where span.from < span.to { for c in span.from..<span.to { spilled.insert(key(span.row, c)) } }
             func line(_ from: CGPoint, _ to: CGPoint) {
                 // Joined to the last when it carries straight on.
                 if let last = grid.last, last.to == from, (last.from.x == to.x || last.from.y == to.y) {
-                    grid[grid.count - 1] = Line(from: last.from, to: to, style: "thin", color: Self.gridLineColor, width: pixel)
+                    grid[grid.count - 1] = Line(from: last.from, to: to, style: "thin", color: gridColor, width: pixel)
                 } else {
-                    grid.append(Line(from: from, to: to, style: "thin", color: Self.gridLineColor, width: pixel))
+                    grid.append(Line(from: from, to: to, style: "thin", color: gridColor, width: pixel))
                 }
             }
             // Vertical: the right edge of each column, row by row.

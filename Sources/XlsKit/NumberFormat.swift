@@ -220,8 +220,30 @@ struct Parsed: Sendable {
     /// Stands in the text a format makes for where its fill goes; taken out of the text `text(of:)` gives.
     static let fillMark: Character = "\u{1F}"
 
+    /// Stands before the character a `_x` pads the width of; the two are a space in the text `text(of:)` gives.
+    static let padMark: Character = "\u{1E}"
+    /// A `?` with no digit to show: a space as wide as a digit.
+    static let digitSpace = String(padMark) + "0"
+
     static func unmarked(_ text: String) -> String {
-        text.contains(fillMark) ? text.replacingOccurrences(of: String(fillMark), with: "") : text
+        laidOut(text).text
+    }
+
+    /// The text without its marks, a space for each padding, and where the paddings (and what they're as wide as)
+    /// and the fill are, in characters.
+    static func laidOut(_ text: String) -> (text: String, paddings: [Int: Character], fill: Int?) {
+        guard text.contains(where: { $0 == fillMark || $0 == padMark }) else { return (text, [:], nil) }
+        var out = "", count = 0, paddings: [Int: Character] = [:], fill: Int? = nil
+        var characters = text.makeIterator()
+        while let c = characters.next() {
+            switch c {
+            case fillMark: if fill == nil { fill = count }
+            case padMark:
+                if let wide = characters.next() { paddings[count] = wide; out.append(" "); count += 1 }
+            default: out.append(c); count += 1
+            }
+        }
+        return (out, paddings, fill)
     }
 
     static func section(_ chars: [Character]) -> Section {
@@ -256,7 +278,7 @@ struct Parsed: Sendable {
                 if at + 1 < chars.count { literal(String(chars[at + 1])) }
                 at += 2
             case "_":
-                literal(" ")
+                if at + 1 < chars.count { literal(String(Parsed.padMark) + String(chars[at + 1])) } else { literal(" ") }
                 at += 2
             case "*":
                 // One fill a section: the mark is where the cell's spare width goes, as this character repeated.
@@ -597,11 +619,11 @@ struct Parsed: Sendable {
                 // Zero in scientific shows every place as "0" ("000.0E+0").
                 switch zeroMantissa ? "0" : integerPlaces[k] {
                 case "0": text = "0"
-                case "?": text = " "
+                case "?": text = Parsed.digitSpace
                 default: text = ""
                 }
             }
-            guard thousands else { return text }
+            guard thousands, text != Parsed.digitSpace else { return text }
             // Separators after each digit whose place from the right is a multiple of three.
             var withCommas = ""
             let count = text.count
@@ -618,7 +640,7 @@ struct Parsed: Sendable {
         var shownFraction: [String] = fractionChars.map { String($0) }
         var k = fractionPlaces.count - 1
         while k >= 0, k < shownFraction.count, shownFraction[k] == "0", fractionPlaces[k] != "0" {
-            shownFraction[k] = fractionPlaces[k] == "?" ? " " : ""
+            shownFraction[k] = fractionPlaces[k] == "?" ? Parsed.digitSpace : ""
             k -= 1
         }
 
@@ -727,7 +749,7 @@ struct Parsed: Sendable {
         func pad(_ number: Double, _ places: [Character], showZero: Bool) -> String {
             let text = number == 0 && !showZero && places.first != "0" && !places.isEmpty ? "" : integer((number))
             if text.count >= places.count { return text }
-            return places.dropLast(text.count).map { $0 == "0" ? "0" : $0 == "?" ? " " : "" }.joined() + text
+            return places.dropLast(text.count).map { $0 == "0" ? "0" : $0 == "?" ? Parsed.digitSpace : "" }.joined() + text
         }
         var out = ""
         var i = 0
@@ -755,7 +777,7 @@ struct Parsed: Sendable {
                 if !wholeDone, let wholeEnd = f.wholeEnd, i < wholeEnd {
                     let places = f.whole
                     let text = whole == 0 && numerator != 0 ? "" : integer((whole))
-                    out += text.count >= places.count ? text : places.dropLast(text.count).map { $0 == "0" ? "0" : $0 == "?" ? " " : "" }.joined() + text
+                    out += text.count >= places.count ? text : places.dropLast(text.count).map { $0 == "0" ? "0" : $0 == "?" ? Parsed.digitSpace : "" }.joined() + text
                     wholeDone = true
                     i = wholeEnd
                     continue

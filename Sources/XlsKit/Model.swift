@@ -377,6 +377,9 @@ public struct XlsBorder: Hashable, Sendable {
     public let top: Edge?
     public let bottom: Edge?
     public let diagonal: Edge?
+    /// Which ways the diagonal runs: from bottom left to top right, and from top left to bottom right.
+    public var diagonalUp = false
+    public var diagonalDown = false
 }
 
 public struct XlsColor: Hashable, Sendable {

@@ -324,6 +324,7 @@ enum StylesReader {
         var border: [String: XlsBorder.Edge] = [:]
         var edge: (name: String, style: String, color: XlsColor?)?
         var inBorder = false
+        var diagonals = (up: false, down: false)
         var xf: (numFmt: Int, font: Int, fill: Int, border: Int, alignment: XlsAlignment, locked: Bool, hidden: Bool)?
         while let event = try scanner.next() {
             switch event {
@@ -341,7 +342,9 @@ enum StylesReader {
                 case "patternFill" where fill != nil: fill!.pattern = tag.attr("patternType") ?? "none"
                 case "fgColor" where fill != nil: fill!.fg = color(tag)
                 case "bgColor" where fill != nil: fill!.bg = color(tag)
-                case "border" where section == "borders": inBorder = true; border = [:]
+                case "border" where section == "borders":
+                    inBorder = true; border = [:]
+                    diagonals = (Parts.flag(tag.attr("diagonalUp")), Parts.flag(tag.attr("diagonalDown")))
                 case let name where inBorder && edges.contains(name):
                     edge = (String(tag.name), tag.attr("style") ?? "none", nil)
                 case "color" where edge != nil: edge!.color = color(tag)
@@ -374,7 +377,8 @@ enum StylesReader {
                     edge = nil
                 case "border" where inBorder:
                     styles.borders.append(XlsBorder(left: border["left"] ?? border["start"], right: border["right"] ?? border["end"],
-                                                    top: border["top"], bottom: border["bottom"], diagonal: border["diagonal"]))
+                                                    top: border["top"], bottom: border["bottom"], diagonal: border["diagonal"],
+                                                    diagonalUp: diagonals.up, diagonalDown: diagonals.down))
                     inBorder = false
                 case "xf" where xf != nil:
                     let x = xf!

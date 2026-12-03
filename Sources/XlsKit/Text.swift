@@ -8,9 +8,10 @@ import Foundation
 struct SetText {
     struct Glyph {
         let glyph: CGGlyph
-        let advance: CGFloat
+        var advance: CGFloat
         let run: Int                    // which of `fonts`
         let character: Character?       // the character it starts, if it starts one
+        let index: Int?                 // and that character's place in the runs' text
     }
 
     var glyphs: [Glyph] = []
@@ -19,8 +20,12 @@ struct SetText {
     var ascent: CGFloat = 0
     var descent: CGFloat = 0
 
-    init(_ runs: [XlsLayout.Run], scale: CGFloat = 1, rounded: Bool, measure: inout Measure) {
-        for run in runs where !run.text.isEmpty {
+    /// `paddings` are spaces, by character across the runs, to be as wide as the character given (a format's `_x`).
+    init(_ runs: [XlsLayout.Run], scale: CGFloat = 1, rounded: Bool, paddings: [Int: Character] = [:], measure: inout Measure) {
+        var base = 0                                // characters in the runs before this one
+        for run in runs {
+            defer { base += run.text.count }
+            if run.text.isEmpty { continue }
             let ct = measure.ctFont(run.font.drawn, scale: scale)
             let index = fonts.count
             fonts.append((ct, run.font))
@@ -31,9 +36,11 @@ struct SetText {
             let utf16 = Array(run.text.utf16)
             // Where each character starts, in UTF-16.
             var starts: [Int: Character] = [:]
+            var counts: [Int: Int] = [:]           // UTF-16 offset to character offset across the runs
             var offset = 0
-            for character in run.text {
+            for (n, character) in run.text.enumerated() {
                 starts[offset] = character
+                counts[offset] = base + n
                 offset += character.utf16.count
             }
             for ctRun in (CTLineGetGlyphRuns(line) as? [CTRun]) ?? [] {
@@ -56,10 +63,23 @@ struct SetText {
                     descent = max(descent, CTFontGetDescent(runFont))
                 }
                 for i in 0..<count {
-                    let advance = rounded ? advances[i].width.rounded() : advances[i].width
+                    var width = advances[i].width
+                    if let n = counts[indices[i]], let wide = paddings[n] {
+                        // A padding: the width of the character it pads for.
+                        let characters = Array(String(wide).utf16)
+                        var glyphs = [CGGlyph](repeating: 0, count: characters.count)
+                        var sizes = [CGSize](repeating: .zero, count: characters.count)
+                        CTFontGetGlyphsForCharacters(runFont, characters, &glyphs, characters.count)
+                        CTFontGetAdvancesForGlyphs(runFont, .horizontal, glyphs, &sizes, characters.count)
+                        width = sizes.reduce(0) { $0 + $1.width }
+                    }
                     let at = indices[i]
                     let character = at < utf16.count ? starts[at] : nil
-                    glyphs.append(Glyph(glyph: runGlyphs[i], advance: advance, run: fontIndex, character: character))
+                    // A line break takes no room on a line it doesn't break (text not wrapped).
+                    if character == "\n" || character == "\r\n" || character == "\r" { width = 0 }
+                    let advance = rounded ? width.rounded() : width
+                    glyphs.append(Glyph(glyph: runGlyphs[i], advance: advance, run: fontIndex, character: character,
+                                        index: character == nil ? nil : counts[at]))
                 }
             }
         }
@@ -114,7 +134,7 @@ struct SetText {
 
     /// Draws a line's glyphs from a baseline origin, in a context whose y runs upwards: underlines and
     /// strikethroughs too, as Excel draws them.
-    func draw(_ range: Range<Int>, at origin: CGPoint, in context: CGContext) {
+    func draw(_ range: Range<Int>, at origin: CGPoint, extra: [Int: CGFloat] = [:], in context: CGContext) {
         var x = origin.x
         var at = range.lowerBound
         while at < range.upperBound {
@@ -124,9 +144,12 @@ struct SetText {
             var ids: [CGGlyph] = []
             let startX = x
             while end < range.upperBound, glyphs[end].run == run {
-                ids.append(glyphs[end].glyph)
-                positions.append(CGPoint(x: x, y: origin.y + Self.shift(fonts[run].style, fonts[run].ct)))
-                x += glyphs[end].advance
+                let character = glyphs[end].character
+                if character != "\n", character != "\r\n", character != "\r" {
+                    ids.append(glyphs[end].glyph)
+                    positions.append(CGPoint(x: x, y: origin.y + Self.shift(fonts[run].style, fonts[run].ct)))
+                }
+                x += glyphs[end].advance + (extra[end] ?? 0)
                 end += 1
             }
             let (ct, style) = fonts[run]
