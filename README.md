@@ -88,6 +88,7 @@ let layout = try XlsLayout(sheet, options: .unitedKingdom, headings: true)
 try layout.png()?.write(to: pngURL)
 try layout.html().write(to: htmlURL, atomically: true, encoding: .utf8)
 layout.draw(in: context, flipped: true)    // UIKit's context, or a flipped NSView's
+layout.draw(in: context, flipped: true, rect: dirtyRect)   // only the part a view shows
 
 // A large workbook: names now, cells when wanted.
 let book = try XlsReader.read(url, sheets: .onDemand)

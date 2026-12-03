@@ -8,29 +8,39 @@ extension XlsLayout {
 
     /// Draws the layout at the context's origin, a point to a unit: fills, gridlines, text, borders, the red corner of
     /// a comment, and the headings if laid out with them. The background is left as it is. `flipped` says the
-    /// context's y runs downwards (UIKit's, a flipped NSView's); a bitmap's or PDF's runs upwards.
-    public func draw(in context: CGContext, flipped: Bool = false) {
+    /// context's y runs downwards (UIKit's, a flipped NSView's); a bitmap's or PDF's runs upwards. `rect`, in the
+    /// layout's own points (y down from its top), draws only what reaches into it: a view showing part of a large sheet
+    /// draws that part, not every cell.
+    public func draw(in context: CGContext, flipped: Bool = false, rect: CGRect? = nil) {
         context.saveGState()
         defer { context.restoreGState() }
         if !flipped {
             context.translateBy(x: 0, y: size.height)
             context.scaleBy(x: 1, y: -1)
         }
+        // Lines reach a couple of points either side of their edge (a thick border, a double one).
+        let area = rect?.insetBy(dx: -4, dy: -4)
+        func shows(_ cell: Cell) -> Bool { area.map { cell.frame.union(cell.textFrame).intersects($0) } ?? true }
+        func shown(_ lines: [Line]) -> [Line] {
+            guard let area else { return lines }
+            return lines.filter { CGRect(x: min($0.from.x, $0.to.x), y: min($0.from.y, $0.to.y),
+                                         width: abs($0.to.x - $0.from.x), height: abs($0.to.y - $0.from.y)).intersects(area) }
+        }
+        if let rect { context.clip(to: rect) }
         var measure = Measure()
         measure.rounded = excel == .mac
-        for cell in cells {
-            guard let fill = cell.fill else { continue }
-            context.setFillColor(cgColor(fill))
+        for cell in cells where cell.fill != nil && shows(cell) {
+            context.setFillColor(cgColor(cell.fill!))
             context.fill(cell.frame)
         }
-        stroke(gridLines, grid: true, in: context)
-        if headings != .zero { drawHeadings(in: context, measure: &measure) }
-        for cell in cells where !cell.runs.isEmpty {
+        stroke(shown(gridLines), grid: true, in: context)
+        if headings != .zero { drawHeadings(in: context, measure: &measure, area: area) }
+        for cell in cells where !cell.runs.isEmpty && shows(cell) {
             drawText(of: cell, in: context, measure: &measure)
         }
-        stroke(borders, in: context)
+        stroke(shown(borders), in: context)
         context.setFillColor(cgColor(0xFF0000))
-        for cell in cells where cell.hasComment {
+        for cell in cells where cell.hasComment && shows(cell) {
             let corner = min(4.5, cell.frame.width / 2, cell.frame.height / 2)
             context.beginPath()
             context.move(to: CGPoint(x: cell.frame.maxX - corner, y: cell.frame.minY))
@@ -204,7 +214,7 @@ extension XlsLayout {
         }
     }
 
-    private func drawHeadings(in context: CGContext, measure: inout Measure) {
+    private func drawHeadings(in context: CGContext, measure: inout Measure, area: CGRect? = nil) {
         let band = headings
         context.setFillColor(cgColor(Self.headingFill))
         context.fill(CGRect(x: 0, y: 0, width: size.width, height: band.height))
@@ -229,8 +239,12 @@ extension XlsLayout {
         }
         line(CGPoint(x: 0, y: band.height), CGPoint(x: size.width, y: band.height))
         line(CGPoint(x: band.width, y: 0), CGPoint(x: band.width, y: size.height))
+        if let area {
+            lines = lines.filter { CGRect(x: min($0.from.x, $0.to.x), y: min($0.from.y, $0.to.y),
+                                          width: abs($0.to.x - $0.from.x), height: abs($0.to.y - $0.from.y)).intersects(area) }
+        }
         stroke(lines, in: context)
-        for cell in labels { drawText(of: cell, in: context, measure: &measure) }
+        for cell in labels where area.map(cell.frame.intersects) ?? true { drawText(of: cell, in: context, measure: &measure) }
     }
 
     static func label(_ text: String, _ box: CGRect, _ font: Font) -> Cell {

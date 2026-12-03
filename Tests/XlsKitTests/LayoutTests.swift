@@ -174,6 +174,38 @@ import Testing
         #expect(!layout.html(page: false).contains("<html>"))
     }
 
+    /// Part of a sheet drawn alone is the same as that part of the whole: what reaches into it is drawn, borders,
+    /// spilled text and the headings too.
+    @Test func partOfASheetIsDrawnAsTheWhole() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("docs/Example.xlsx")
+        let layout = try XlsLayout(XlsReader.read(url).sheets[0], options: .unitedKingdom, headings: true)
+        let width = Int(layout.size.width.rounded(.up)), height = Int(layout.size.height.rounded(.up))
+        func pixels(_ rect: CGRect?) throws -> [UInt8] {
+            let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                                 bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            layout.draw(in: context, rect: rect)
+            return Array(UnsafeBufferPointer(start: context.data!.assumingMemoryBound(to: UInt8.self), count: width * height * 4))
+        }
+        let part = CGRect(x: 40, y: 30, width: CGFloat(width) / 2, height: CGFloat(height) / 2)
+        let whole = try pixels(nil), drawn = try pixels(part)
+        var differ = 0, inside = 0
+        // The bitmap's rows run from its top, as the layout's y does.
+        for y in Int(part.minY)..<Int(part.maxY) {
+            for x in Int(part.minX)..<Int(part.maxX) {
+                inside += 1
+                let i = (y * width + x) * 4
+                if whole[i..<i + 4] != drawn[i..<i + 4] { differ += 1 }
+            }
+        }
+        #expect(inside > 1000 && differ == 0)
+        // Outside it, nothing is drawn.
+        #expect(drawn[0..<4] == [255, 255, 255, 255] && whole[0..<4] != drawn[0..<4])
+    }
+
     @Test func aBlockTooBigThrows() throws {
         let sheet = try Self.sheet(Made.sheetData([[("A1", "", "<v>1</v>")], [("XFD1048576", "", "<v>2</v>")]]))
         #expect(throws: XlsError.self) { try XlsLayout(sheet) }
