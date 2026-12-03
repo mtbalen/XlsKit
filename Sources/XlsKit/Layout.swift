@@ -648,8 +648,9 @@ public struct XlsLayout: Sendable {
 
     // MARK: Working it out
 
-    /// The block a sheet shows: its values, merges, and cells with a fill or border.
-    static func extent(of sheet: XlsSheet) -> XlsRange {
+    /// The block a sheet shows: its values, merges, and cells with a fill or border. It's what a layout covers when
+    /// given no range; a viewer of large sheets can lay out part of it.
+    public static func extent(of sheet: XlsSheet) -> XlsRange {
         var lastRow = 0, lastColumn = 0
         let styles = sheet.book.styles
         var marked: [Int: Bool] = [:]
