@@ -101,7 +101,12 @@ public struct XlsSheet: Sendable {
     public internal(set) var showsGridLines = true
     public internal(set) var tabColor: XlsColor?
     public internal(set) var defaultRowHeight: Double?
+    /// Whether every row without a height of its own has `defaultRowHeight`, not a height fitted to its text.
+    public internal(set) var defaultRowHeightIsCustom = false
     public internal(set) var defaultColumnWidth: Double?
+    /// Characters of the Normal font's widest digit a column holds by default, without its padding
+    /// (`baseColWidth`), when the sheet says.
+    public internal(set) var baseColumnWidth: Int?
     public internal(set) var hyperlinks: [XlsHyperlink] = []
     /// Notes and threaded comments, each thread once with its replies.
     public internal(set) var comments: [XlsComment] = []
@@ -174,6 +179,9 @@ public struct XlsRow: Sendable {
     public internal(set) var cells: [XlsCell]
     /// In points, when the row has a height of its own.
     public let height: Double?
+    /// Whether the height was set by hand (`customHeight`): Excel for the Mac fits every other row to its text again
+    /// when it opens the file.
+    public var customHeight = false
     public let hidden: Bool
     public let outlineLevel: Int
     /// A style for the row's empty cells, as an index into `styles.cellFormats`.

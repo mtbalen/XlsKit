@@ -12,7 +12,8 @@ import CoreText
 /// that stands in for it.
 public struct XlsLayout: Sendable {
     public struct Font: Hashable, Sendable {
-        public enum Underline: String, Sendable { case none, single, double }
+        /// The accounting ones run the width of the cell in Excel, and make a row a little taller.
+        public enum Underline: String, Sendable { case none, single, double, singleAccounting, doubleAccounting }
         public enum Script: String, Sendable { case baseline, superscript, `subscript` }
         public var name: String
         /// In points.
@@ -97,6 +98,19 @@ public struct XlsLayout: Sendable {
     /// The sheet's default font, Excel's "Normal".
     public let font: Font
 
+    /// Which Excel to lay out as: they measure alike but not the same.
+    public enum Excel: String, Sendable {
+        /// Excel for the Mac: a pixel to a point, a column's digit the Normal font's rounded to a point, and every
+        /// row without a height set by hand fitted to its text when the file is opened. Checked against Excel itself.
+        case mac
+        /// Excel for Windows: 96 pixels to an inch, and rows as high as the file says.
+        case windows
+    }
+    public let excel: Excel
+
+    /// What wrapped text leaves of its column's width: Excel for the Mac's measured eight points, or the insets.
+    var wrapMargin: CGFloat { excel == .mac ? 8 : 2 * Self.textInset }
+
     public static let gridLineColor: UInt32 = 0xD9D9D9
     public static let headingFill: UInt32 = 0xF2F2F2
     public static let headingText: UInt32 = 0x595959
@@ -106,7 +120,8 @@ public struct XlsLayout: Sendable {
     /// room for row numbers and column letters, drawn as Excel draws them. Throws `XlsError.tooLarge` for a block of
     /// more than `limit` places.
     public init(_ sheet: XlsSheet, range: XlsRange? = nil, options: XlsDisplayOptions = .init(), headings: Bool = false,
-                limit: Int = XlsSheet.defaultPlaceLimit) throws {
+                excel: Excel = .mac, limit: Int = XlsSheet.defaultPlaceLimit) throws {
+        self.excel = excel
         let styles = sheet.book.styles
         let theme = sheet.book.themeColors
         let block = range ?? Self.extent(of: sheet)
@@ -115,19 +130,20 @@ public struct XlsLayout: Sendable {
         guard !overflow, !overflowR, places <= limit else { throw XlsError.tooLarge(places: overflow ? .max : places, limit: limit) }
         self.range = block
 
-        // Excel's Normal font sets the measure: a column's width counts its widest digit. The digit is measured in the
-        // font as it's drawn here, so text keeps its proportion to its column (Excel's own, hinted, is a little
-        // narrower), and a font standing in for one the computer lacks widens the columns with it.
+        // Excel's Normal font sets the measure: a column's width counts its widest digit, rounded to a whole pixel.
         let normal = Self.font(styles.fonts.first, theme: theme, default: Font(name: "Calibri", size: 11))
         font = normal
         var measure = Measure()
-        let pixel: CGFloat = 0.75
-        let digit = max(1, measure.width("0", normal) / pixel)
-        let rowHeight = sheet.defaultRowHeight ?? (normal.size * 15 / 11).rounded(.up)
+        measure.rounded = excel == .mac
+        let pixel: CGFloat = excel == .mac ? 1 : 0.75
+        let digit = max(1, (measure.width("0", normal) / pixel).rounded())
+        let normalLine = Self.lineHeight(normal, measure: &measure)
+        // A row the file doesn't have: the sheet's default, or Excel's own (the Mac's, of its 12-point font).
+        let rowHeight = sheet.defaultRowHeight.map { CGFloat($0) } ?? (excel == .mac ? 16 : (CGFloat(normal.size) * 15 / 11).rounded(.up))
 
-        // Columns and rows.
+        // Columns.
         let headingSize = headings
-            ? CGSize(width: (CGFloat(String(block.last.row + 1).count) * digit + 10) * pixel, height: CGFloat(rowHeight))
+            ? CGSize(width: (CGFloat(String(block.last.row + 1).count) * digit + 10) * pixel, height: excel == .mac ? 16 : rowHeight)
             : .zero
         self.headings = headingSize
         var columnFormat: [Int: XlsColumnFormat] = [:]
@@ -135,24 +151,80 @@ public struct XlsLayout: Sendable {
             let from = max(format.columns.lowerBound, block.first.column), to = min(format.columns.upperBound, block.last.column)
             if from <= to { for c in from...to { columnFormat[c] = format } }
         }
-        let defaultPixels: CGFloat = sheet.defaultColumnWidth.map { Self.pixels(width: $0, digit: digit) }
-            ?? ((8 * digit + 5) / 8).rounded(.up) * 8
+        let defaultPixels: CGFloat
+        if let width = sheet.defaultColumnWidth {
+            defaultPixels = Self.pixels(width: width, digit: digit)
+        } else if let base = sheet.baseColumnWidth {
+            defaultPixels = excel == .mac ? CGFloat(base) * digit + 5 : ((CGFloat(base) * digit + 5) / 8).rounded(.up) * 8
+        } else {
+            defaultPixels = excel == .mac ? Self.macDefaultWidth(digit: digit) : ((8 * digit + 5) / 8).rounded(.up) * 8
+        }
         var x = headingSize.width
         var columns: [Track] = []
+        // Each column's width in characters, where the file sets it: General counts its digits from it.
+        var widthInCharacters: [CGFloat?] = []
         for c in block.columns {
             let format = columnFormat[c]
+            widthInCharacters.append(format?.width.map { CGFloat($0) } ?? sheet.defaultColumnWidth.map { CGFloat($0) })
             let width: CGFloat = format?.hidden == true ? 0
                 : (format?.width.map { Self.pixels(width: $0, digit: digit) } ?? defaultPixels) * pixel
             columns.append(Track(index: c, start: x, size: width))
             x += width
         }
-        var y = headingSize.height
-        var rows: [Track] = []
+
+        // Rows: on the Mac, each row without a height set by hand is as high as its tallest text.
         var rowsByIndex: [Int: XlsRow] = [:]
         for row in sheet.rows where block.rows.contains(row.index) { rowsByIndex[row.index] = row }
+        let mergedAcross = sheet.mergedCells.filter { $0.first.row != $0.last.row || $0.first.column != $0.last.column }
+        var fitFormats: [Int: Parsed] = [:]
+        func fitted(_ row: XlsRow) -> CGFloat {
+            var height = normalLine
+            for cell in row.cells where cell.value != .empty && cell.value != .text("") {
+                // Excel doesn't fit rows to merged cells.
+                if !mergedAcross.isEmpty, mergedAcross.contains(where: { $0.contains(cell.reference) }) { continue }
+                let s = cell.style
+                let format = styles.cellFormats.indices.contains(s) ? styles.cellFormats[s] : nil
+                let alignment = format?.alignment ?? XlsAlignment()
+                if alignment.rotation != 0 { continue }
+                let cellFont = Self.font(styles.font(forStyle: s), theme: theme, default: normal)
+                var fonts = [cellFont]
+                if let rich = cell.richText { fonts = rich.runs.map { Self.font($0.font, theme: theme, default: cellFont) } }
+                var line = fonts.map { Self.lineHeight($0, measure: &measure) }.max() ?? normalLine
+                // A superscript and a subscript on one line take a point more than either.
+                if fonts.contains(where: { $0.script == .superscript }), fonts.contains(where: { $0.script == .subscript }) { line += 1 }
+                var lines = 1
+                if alignment.wrapText, block.columns.contains(cell.reference.column) {
+                    let text = Parsed.unmarked(sheet.shown(of: cell, options: options, formats: &fitFormats).text)
+                    let room = columns[cell.reference.column - block.first.column].size - (excel == .mac ? 8 : 2 * Self.textInset)
+                        - CGFloat(alignment.indent) * digit * pixel
+                    let runs = cell.richText.map { $0.runs.map { Run(text: $0.text, font: Self.font($0.font, theme: theme, default: cellFont)) } }
+                        ?? [Run(text: text, font: cellFont)]
+                    lines = measure.lines(runs, width: max(1, room))
+                }
+                height = max(height, lines > 1 ? CGFloat(lines) * (line + 1) : line)
+            }
+            return min(height, 409)
+        }
+        var y = headingSize.height
+        var rows: [Track] = []
         for r in block.rows {
-            let row = rowsByIndex[r]
-            let height: CGFloat = row?.hidden == true ? 0 : CGFloat(row?.height ?? rowHeight)
+            let height: CGFloat
+            if let row = rowsByIndex[r] {
+                if row.hidden {
+                    height = 0
+                } else if let set = row.height, row.customHeight || excel == .windows {
+                    height = CGFloat(set)
+                } else if sheet.defaultRowHeightIsCustom || excel == .windows {
+                    height = rowHeight
+                } else {
+                    height = fitted(row)
+                }
+            } else if excel == .mac, !sheet.defaultRowHeightIsCustom, mergedAcross.contains(where: { $0.rows.contains(r) }) {
+                // A merged block makes its rows, fitted as empty ones are.
+                height = normalLine
+            } else {
+                height = rowHeight
+            }
             rows.append(Track(index: r, start: y, size: height))
             y += height
         }
@@ -231,16 +303,32 @@ public struct XlsLayout: Sendable {
                 let alignment = format?.alignment ?? XlsAlignment()
                 let cellFont = Self.font(styles.font(forStyle: s), theme: theme, default: normal)
 
-                // The text, General's room set by the column.
+                // What text must leave of its column to fit: Excel for the Mac's measured margin (less for fonts
+                // whose digit is under 5 points), or the two insets.
+                let pad = excel == .mac ? (digit < 5 ? 3 : 5) * pixel : 2 * inset
+                // The text. General shows as many characters as the column holds, and never fewer than one.
+                let isGeneralFormat = sheet.numberFormat(of: here, options: options).lowercased() == "general"
                 var cellOptions = options
-                let room = Int((frame.width / pixel - 5) / digit)
-                cellOptions.generalCharacters = min(options.generalCharacters, max(1, room))
                 var shown = sheet.shown(of: here, options: cellOptions, formats: &formats)
+                // A General number too wide as measured for the characters it's given is "####", as any number is.
+                var tooWide = false
+                if isGeneralFormat, case .number = here.value {
+                    // One character fewer than the column's width in characters where the file sets it, and at most
+                    // ten where it doesn't; never fewer than one.
+                    let wide = merge == nil ? widthInCharacters[c - top.column] ?? 11 : 11
+                    cellOptions.generalCharacters = min(options.generalCharacters, max(1, Int(wide.rounded(.down)) - 1))
+                    shown = sheet.shown(of: here, options: cellOptions, formats: &formats)
+                    tooWide = cellOptions.generalCharacters > 1
+                        && measure.width(Parsed.unmarked(shown.text), cellFont) > frame.width - pad
+                }
                 var textFont = cellFont
                 if let color = shown.color { textFont.color = color }
 
                 let isNumber: Bool
                 if case .number = here.value { isNumber = true } else { isNumber = false }
+                // General shows as many characters as the column holds, even a digit wider than a narrow column:
+                // only what it can't fit at all is "#".
+                let isGeneral = isGeneralFormat
                 var horizontal: Horizontal
                 switch alignment.horizontal ?? "general" {
                 case "left": horizontal = .left
@@ -294,7 +382,7 @@ public struct XlsLayout: Sendable {
                     let wide = runs.reduce(0) { $0 + measure.width($1.text, $1.font) }
                     if alignment.shrinkToFit, wide > room2, wide > 0 {
                         scale = max(0.1, room2 / wide)
-                    } else if isNumber, wide > room2 {
+                    } else if isNumber, isGeneral ? tooWide : wide > frame.width - pad - indent {
                         // Numbers don't spill: as many "#" as fit.
                         let one = measure.width("#", textFont)
                         let count = one > 0 ? max(1, Int((frame.width - 2 * inset) / one)) : 1
@@ -451,6 +539,41 @@ public struct XlsLayout: Sendable {
         return XlsRange(first: XlsCellReference(row: 0, column: 0), last: XlsCellReference(row: lastRow, column: lastColumn))
     }
 
+    /// A column's width in Excel for the Mac when the sheet gives none, by the Normal font's digit: as Excel gives it.
+    static func macDefaultWidth(digit: CGFloat) -> CGFloat {
+        let known: [Int: CGFloat] = [4: 43, 5: 55, 6: 65, 7: 75, 8: 85, 10: 107]
+        return known[Int(digit)] ?? (10.7 * digit).rounded()
+    }
+
+    /// How high Excel for the Mac makes a row for a line of text in a font: `round(k × size + 1)` points, `k` the
+    /// face's own, as Excel gave it; a face not measured is estimated from its metrics. A superscript or subscript
+    /// takes two points more, an accounting underline three.
+    static func lineHeight(_ font: Font, measure: inout Measure) -> CGFloat {
+        let k = lineFactors[font.name.lowercased()] ?? measure.lineFactor(font)
+        var height = (CGFloat(k * font.size) + 1.5).rounded(.down)
+        if font.script != .baseline { height += 2 }
+        if font.underline == .singleAccounting || font.underline == .doubleAccounting { height += 3 }
+        return height
+    }
+
+    /// Each face's line height in points to a point of size, as Excel for the Mac lays rows out: measured by
+    /// `scripts/layout-oracle` (Calibri, Aptos Narrow, Arial and Times New Roman at every size from 6 to 72 points; the
+    /// rest at 409). A face the Mac lacks is measured in the one Excel puts in its place.
+    static let lineFactors: [String: Double] = [
+        "calibri": 1.269, "calibri light": 1.269, "aptos": 1.2812, "aptos narrow": 1.282, "aptos display": 1.3178,
+        "arial": 1.212, "arial narrow": 1.2127, "arial black": 1.511, "times new roman": 1.216, "times": 1.216,
+        "cambria": 1.2225, "candara": 1.4914, "consolas": 1.423, "constantia": 1.4645, "corbel": 1.4621,
+        "courier new": 1.3007, "courier": 1.3007, "garamond": 1.2641, "georgia": 1.22, "tahoma": 1.2054,
+        "verdana": 1.22, "trebuchet ms": 1.2225, "century gothic": 1.2298, "helvetica": 1.2298,
+        "helvetica neue": 1.2372, "gill sans mt": 1.2298, "book antiqua": 1.2812, "palatino linotype": 1.3961,
+        "lucida console": 1.2103, "franklin gothic book": 1.2176, "comic sans ms": 1.4963, "impact": 1.2298,
+        "segoe ui": 1.4083, "menlo": 1.2347, "avenir next": 1.3667, "futura": 1.3619, "optima": 1.2885,
+        "baskerville": 1.2469, "american typewriter": 1.2494, "geneva": 1.3716, "lucida grande": 1.2103,
+        "microsoft sans serif": 1.2103, "century schoolbook": 1.2152, "rockwell": 1.2274, "bookman old style": 1.2323,
+        "ms gothic": 1.1418, "hiragino sans": 1.6186, "pingfang sc": 1.4621, "sitka text": 1.4474, "grandview": 1.3081,
+        "seaford": 1.3936, "tenorite": 1.4817, "skeena": 1.3301, "bierstadt": 1.4474, "abadi": 1.2885,
+    ]
+
     /// A column's width in pixels from its width in the file (in characters of the widest digit, with padding),
     /// as Excel works it out.
     static func pixels(width: Double, digit: CGFloat) -> CGFloat {
@@ -474,7 +597,9 @@ public struct XlsLayout: Sendable {
         out.italic = font.italic
         out.underline = switch font.underline {
         case nil, "none": .none
-        case "double", "doubleAccounting": .double
+        case "double": .double
+        case "singleAccounting": .singleAccounting
+        case "doubleAccounting": .doubleAccounting
         default: .single
         }
         out.strike = font.strike
@@ -518,6 +643,8 @@ public struct XlsLayout: Sendable {
 /// CoreText fonts made once each, and text measured with them.
 struct Measure {
     private var fonts: [XlsLayout.Font: CTFont] = [:]
+    /// Each glyph's width rounded to a whole point, as Excel for the Mac measures.
+    var rounded = false
 
     mutating func ctFont(_ font: XlsLayout.Font, scale: CGFloat = 1) -> CTFont {
         if scale == 1, let made = fonts[font] { return made }
@@ -552,8 +679,9 @@ struct Measure {
             ]
             switch run.font.underline {
             case .none: break
-            case .single: attributes[NSAttributedString.Key(kCTUnderlineStyleAttributeName as String)] = CTUnderlineStyle.single.rawValue
-            case .double: attributes[NSAttributedString.Key(kCTUnderlineStyleAttributeName as String)] = CTUnderlineStyle.double.rawValue
+            case .single, .singleAccounting:
+                attributes[NSAttributedString.Key(kCTUnderlineStyleAttributeName as String)] = CTUnderlineStyle.single.rawValue
+            case .double, .doubleAccounting: attributes[NSAttributedString.Key(kCTUnderlineStyleAttributeName as String)] = CTUnderlineStyle.double.rawValue
             }
             if run.font.script != .baseline {
                 attributes[NSAttributedString.Key(kCTSuperscriptAttributeName as String)] = run.font.script == .superscript ? 1 : -1
@@ -563,10 +691,23 @@ struct Measure {
         return out
     }
 
+    /// How many lines text takes wrapped to a width.
+    mutating func lines(_ runs: [XlsLayout.Run], width: CGFloat) -> Int {
+        let rounded = self.rounded
+        return SetText(runs, rounded: rounded, measure: &self).lines(width: width).count
+    }
+
+    /// A face's line factor estimated from its metrics, for one Excel wasn't asked about: its ascent, descent and
+    /// leading, a twentieth more, as the measured faces come out on average.
+    mutating func lineFactor(_ font: XlsLayout.Font) -> Double {
+        let ct = ctFont(XlsLayout.Font(name: font.name, size: 100))
+        return Double(CTFontGetAscent(ct) + CTFontGetDescent(ct) + CTFontGetLeading(ct)) / 100 * 1.05
+    }
+
     mutating func width(_ text: String, _ font: XlsLayout.Font) -> CGFloat {
         guard !text.isEmpty else { return 0 }
-        let line = CTLineCreateWithAttributedString(attributed([XlsLayout.Run(text: text, font: font)]))
-        return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        let rounded = self.rounded
+        return SetText([XlsLayout.Run(text: text, font: font)], rounded: rounded, measure: &self).width
     }
 }
 

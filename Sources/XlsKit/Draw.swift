@@ -17,6 +17,7 @@ extension XlsLayout {
             context.scaleBy(x: 1, y: -1)
         }
         var measure = Measure()
+        measure.rounded = excel == .mac
         for cell in cells {
             guard let fill = cell.fill else { continue }
             context.setFillColor(cgColor(fill))
@@ -67,71 +68,40 @@ extension XlsLayout {
     private func drawText(of cell: Cell, in context: CGContext, measure: inout Measure) {
         context.saveGState()
         defer { context.restoreGState() }
-        let clip = cell.textFrame
-        context.clip(to: clip)
-        // CoreText draws upwards: work in the frame's own space, its origin at the bottom left.
+        context.clip(to: cell.textFrame)
+        // Glyphs draw upwards: work in the frame's own space, its origin at the bottom left.
         let frame = cell.frame
         context.translateBy(x: frame.minX, y: frame.maxY)
         context.scaleBy(x: 1, y: -1)
-        context.textMatrix = .identity
         let inset = Self.textInset
-        let alignment: CTTextAlignment = switch cell.horizontal {
-        case .left, .fill: .left
-        case .center: .center
-        case .right: .right
-        case .justify: .justified
-        }
-        let text = measure.attributed(cell.runs, scale: cell.scale, alignment: alignment, wraps: cell.wraps)
-        if cell.wraps {
-            let width = max(1, frame.width - 2 * inset - cell.indent)
-            let setter = CTFramesetterCreateWithAttributedString(text)
-            let fit = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(), nil,
-                                                                   CGSize(width: width, height: .greatestFiniteMagnitude), nil)
-            let height = fit.height
-            let y: CGFloat = switch cell.vertical {
-            case .top: frame.height - inset - height
-            case .center: (frame.height - height) / 2
-            case .bottom: inset
-            }
-            let x = inset + (cell.horizontal == .right ? 0 : cell.indent)
-            let path = CGPath(rect: CGRect(x: x, y: y, width: width, height: height + 1), transform: nil)
-            CTFrameDraw(CTFramesetterCreateFrame(setter, CFRange(), path, nil), context)
-            return
-        }
-        let line = CTLineCreateWithAttributedString(text)
-        var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
-        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+        let rounded = measure.rounded
+        let text = SetText(cell.runs, scale: cell.scale, rounded: rounded, measure: &measure)
+        let lineHeight = (text.ascent + text.descent).rounded(.up) + (cell.wraps ? 1 : 0)
         if cell.rotation != 0 {
+            let all = 0..<text.glyphs.count
             context.translateBy(x: frame.width / 2, y: frame.height / 2)
             context.rotate(by: CGFloat(cell.rotation) * .pi / 180)
-            context.textPosition = CGPoint(x: -width / 2, y: -(ascent - descent) / 2)
-            CTLineDraw(line, context)
+            text.draw(all, at: CGPoint(x: -text.width / 2, y: -(text.ascent - text.descent) / 2), in: context)
             return
         }
-        let x: CGFloat = switch cell.horizontal {
-        case .left, .fill, .justify: inset + cell.indent
-        case .center: (frame.width - width) / 2
-        case .right: frame.width - inset - cell.indent - width
+        let room = frame.width - (cell.wraps ? wrapMargin : 2 * inset) - cell.indent
+        let lines = cell.wraps ? text.lines(width: max(1, room)) : [0..<text.glyphs.count]
+        let block = CGFloat(lines.count) * lineHeight
+        // The top of the first line, measured up from the frame's bottom.
+        let top: CGFloat = switch cell.vertical {
+        case .top: frame.height - inset
+        case .center: (frame.height + block) / 2
+        case .bottom: block + inset
         }
-        let y: CGFloat = switch cell.vertical {
-        case .top: frame.height - inset - ascent
-        case .center: (frame.height - ascent - descent) / 2 + descent
-        case .bottom: descent + inset
-        }
-        context.textPosition = CGPoint(x: x, y: y)
-        CTLineDraw(line, context)
-        // CoreText has no strikethrough: drawn through each struck run.
-        var start = x
-        for run in cell.runs {
-            let runWidth = measure.width(run.text, run.font) * cell.scale
-            if run.font.strike {
-                let font = measure.ctFont(run.font, scale: cell.scale)
-                let through = y + CTFontGetXHeight(font) / 2
-                context.setStrokeColor(cgColor(run.font.color))
-                context.setLineWidth(max(0.5, CTFontGetUnderlineThickness(font)))
-                context.strokeLineSegments(between: [CGPoint(x: start, y: through), CGPoint(x: start + runWidth, y: through)])
+        for (n, line) in lines.enumerated() {
+            let width = text.trimmedWidth(line)
+            let x: CGFloat = switch cell.horizontal {
+            case .left, .fill, .justify: inset + cell.indent
+            case .center: (frame.width - width) / 2
+            case .right: frame.width - inset - cell.indent - width
             }
-            start += runWidth
+            let baseline = top - CGFloat(n) * lineHeight - text.ascent
+            text.draw(line, at: CGPoint(x: x, y: baseline), in: context)
         }
     }
 
@@ -240,7 +210,7 @@ extension XlsLayout {
             if font.underline != .none { decoration.append("underline") }
             if font.strike { decoration.append("line-through") }
             if !decoration.isEmpty { out += ";text-decoration:\(decoration.joined(separator: " "))" }
-            if font.underline == .double { out += ";text-decoration-style:double" }
+            if font.underline == .double || font.underline == .doubleAccounting { out += ";text-decoration-style:double" }
             if font.script == .superscript { out += ";vertical-align:super;font-size:\(pt(CGFloat(font.size) * scale * 0.66))pt" }
             if font.script == .subscript { out += ";vertical-align:sub;font-size:\(pt(CGFloat(font.size) * scale * 0.66))pt" }
             return out

@@ -20,10 +20,10 @@ import Testing
             + "<cellXfs count=\"\(xfs.count + 1)\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>\(xfs.joined())</cellXfs>"
     }
 
-    /// The digit width the layout measures columns by, in pixels, for Calibri 11.
+    /// The digit width Excel for Windows measures columns by, in whole pixels, for Calibri 11.
     static var digit: CGFloat {
         var measure = Measure()
-        return measure.width("0", XlsLayout.Font(name: "Calibri", size: 11)) / 0.75
+        return (measure.width("0", XlsLayout.Font(name: "Calibri", size: 11)) / 0.75).rounded()
     }
 
     @Test func columnsAndRowsAreSizedAsExcelSizesThem() throws {
@@ -32,14 +32,18 @@ import Testing
             <col min="3" max="3" width="9" hidden="1"/></cols>\
             \(Made.sheetData([[("A1", "", "<v>1</v>"), ("D1", "", "<v>2</v>")]]))
             """.replacingOccurrences(of: "<sheetData><row r=\"1\">", with: "<sheetData><row r=\"1\" ht=\"30\" customHeight=\"1\">")
-        let layout = try XlsLayout(Self.sheet(xml + "<sheetData><row r=\"2\"><c r=\"A2\"><v>3</v></c></row></sheetData>"
-            .replacingOccurrences(of: "<sheetData>", with: "").replacingOccurrences(of: "</sheetData>", with: "")))
+        let sheet = try Self.sheet(xml + "<sheetData><row r=\"2\"><c r=\"A2\"><v>3</v></c></row></sheetData>"
+            .replacingOccurrences(of: "<sheetData>", with: "").replacingOccurrences(of: "</sheetData>", with: ""))
+        let layout = try XlsLayout(sheet, excel: .windows)
         let d = Self.digit
         #expect(layout.range.description == "A1:D2")
         #expect(layout.columns.map(\.index) == [0, 1, 2, 3])
-        // The default: eight digits and padding, rounded up to a multiple of 8 pixels.
+        // Windows' default: eight digits and padding, rounded up to a multiple of 8 pixels, at 0.75 points a pixel.
         #expect(layout.columns[0].size == ((8 * d + 5) / 8).rounded(.up) * 8 * 0.75)
         #expect(layout.columns[1].size == XlsLayout.pixels(width: 20, digit: d) * 0.75)
+        // The Mac's: a point a pixel, and Calibri 11's digit 6 points, as Excel for the Mac makes them.
+        let mac = try XlsLayout(sheet)
+        #expect(mac.columns.map(\.size) == [65, 120, 0, 65])
         #expect(layout.columns[2].size == 0)                                    // hidden
         #expect(layout.columns[3].start == layout.columns[0].size + layout.columns[1].size)
         #expect(layout.rows.map(\.size) == [30, 15])
@@ -81,8 +85,8 @@ import Testing
     }
 
     @Test func generalShowsFewerDigitsInANarrowColumn() throws {
-        // Seven digits' room: π as 3.14159, as Excel shows it at that width.
-        let width = 7.0 + 5.0 / Double(Self.digit) + 0.2
+        // Excel's standard 8.43 characters: π as 3.14159, as Excel shows it at that width.
+        let width = 8.43
         let xml = "<cols><col min=\"1\" max=\"1\" width=\"\(width)\" customWidth=\"1\"/></cols>"
             + Made.sheetData([[("A1", "", "<v>3.14159265358979</v>")]])
         #expect(try XlsLayout(Self.sheet(xml)).cells.first?.text == "3.14159")

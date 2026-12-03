@@ -13,7 +13,7 @@ enum SheetReader {
 
         // The row being read.
         var rowIndex = -1
-        var rowAttributes: (height: Double?, hidden: Bool, outline: Int, style: Int?)?
+        var rowAttributes: (height: Double?, hidden: Bool, outline: Int, style: Int?, custom: Bool)?
         var cells: [XlsCell] = []
         // The cell being read.
         var cellOpen = false
@@ -45,7 +45,8 @@ enum SheetReader {
                     let customStyle = Parts.flag(tag.attr("customFormat"))
                     rowAttributes = (Parts.flag(tag.attr("customHeight")) || tag.attr("ht") != nil ? tag.attr("ht").flatMap { Double($0) } : nil,
                                      Parts.flag(tag.attr("hidden")), tag.attr("outlineLevel").flatMap { Int($0) } ?? 0,
-                                     customStyle ? tag.attr("s").flatMap { Int($0) } : nil)
+                                     customStyle ? tag.attr("s").flatMap { Int($0) } : nil,
+                                     Parts.flag(tag.attr("customHeight")))
                 case "c":
                     cellOpen = true
                     // A reference off the sheet is passed over; one that isn't a reference at all (`r="B"`, as Apache
@@ -80,6 +81,8 @@ enum SheetReader {
                 case "sheetFormatPr":
                     sheet.defaultRowHeight = tag.attr("defaultRowHeight").flatMap { Double($0) }
                     sheet.defaultColumnWidth = tag.attr("defaultColWidth").flatMap { Double($0) }
+                    sheet.defaultRowHeightIsCustom = Parts.flag(tag.attr("customHeight"))
+                    sheet.baseColumnWidth = tag.attr("baseColWidth").flatMap { Int($0) }.map { min(max($0, 0), 255) }
                 case "col":
                     if let min = tag.attr("min").flatMap({ Int($0) }), let max = tag.attr("max").flatMap({ Int($0) }),
                        min >= 1, min <= max, max <= XlsCellReference.maxColumns {
@@ -125,12 +128,14 @@ enum SheetReader {
                     if !cells.isEmpty, zip(cells, cells.dropFirst()).contains(where: { $0.reference.column >= $1.reference.column }) {
                         // Out of order or repeated: in order, the last of each column kept.
                         var byColumn: [Int: XlsCell] = [:]
-                        for cell in cells { byColumn[cell.reference.column] = cell }
+                        // Two cells at one place: the first, as Excel takes it.
+                        for cell in cells where byColumn[cell.reference.column] == nil { byColumn[cell.reference.column] = cell }
                         cells = byColumn.keys.sorted().map { byColumn[$0]! }
                     }
-                    let attributes = rowAttributes ?? (nil, false, 0, nil)
+                    let attributes = rowAttributes ?? (nil, false, 0, nil, false)
                     if let last = rows.last, last.index >= rowIndex { inOrder = false }
-                    rows.append(XlsRow(index: rowIndex, cells: cells, height: attributes.height, hidden: attributes.hidden,
+                    rows.append(XlsRow(index: rowIndex, cells: cells, height: attributes.height, customHeight: attributes.custom,
+                                       hidden: attributes.hidden,
                                        outlineLevel: attributes.outline, style: attributes.style))
                     cells = []
                     rowAttributes = nil
