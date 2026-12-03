@@ -19,11 +19,19 @@ extension XlsSheet {
 
     /// The same, with the formats parsed so far by style, for many cells at once.
     func text(of cell: XlsCell, options: XlsDisplayOptions, formats: inout [Int: Parsed]) -> String {
+        Parsed.unmarked(shown(of: cell, options: options, formats: &formats).text)
+    }
+
+    /// What a cell's format makes of it for drawing: the text with `Parsed.fillMark` where a fill goes, the
+    /// character the fill repeats, and the colour the format gives (`[Red]`).
+    struct Shown { var text: String; var fill: Character?; var color: UInt32? }
+
+    func shown(of cell: XlsCell, options: XlsDisplayOptions, formats: inout [Int: Parsed]) -> Shown {
         switch cell.value {
-        case .empty: return ""
-        case .bool(let flag): return flag ? "TRUE" : "FALSE"
-        case .error(let error): return error
-        case .text(let text) where cell.style == 0: return text
+        case .empty: return Shown(text: "")
+        case .bool(let flag): return Shown(text: flag ? "TRUE" : "FALSE")
+        case .error(let error): return Shown(text: error)
+        case .text(let text) where cell.style == 0: return Shown(text: text)
         default: break
         }
         let parsed: Parsed
@@ -31,11 +39,14 @@ extension XlsSheet {
             parsed = Parsed.of(XlsNumberFormat.resolve(numberFormat(of: cell, options: options), options))
             formats[cell.style] = parsed
         }
+        let made: (text: String, section: Parsed.Section?)
         switch cell.value {
-        case .text(let text): return parsed.text(text)
-        case .number(let number): return parsed.number(number, date1904: book.date1904, room: options.generalCharacters)
-        default: return ""
+        case .text(let text): made = parsed.marked(text)
+        case .number(let number): made = parsed.marked(number, date1904: book.date1904, room: options.generalCharacters)
+        default: return Shown(text: "")
         }
+        return Shown(text: made.text, fill: made.text.contains(Parsed.fillMark) ? made.section?.fill : nil,
+                     color: made.section?.color)
     }
 
     /// The text of the cell at a place, "" where there's none.

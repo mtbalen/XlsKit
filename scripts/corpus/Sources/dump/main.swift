@@ -22,6 +22,8 @@ do {
             cells.append([cell.reference.description, value, cell.formula?.text ?? NSNull(), sheet.text(of: cell)])
         }
         _ = try? sheet.csv()
+        // Laid out, drawn and written as HTML, up to a million places.
+        if let layout = try? XlsLayout(sheet, limit: 1_000_000) { _ = layout.png(scale: 1); _ = layout.html() }
         sheets.append(["name": sheet.name, "state": sheet.state.rawValue, "kind": sheet.kind.rawValue, "cells": cells,
                        "merged": sheet.mergedCells.map(\.description), "comments": sheet.comments.count,
                        "tables": sheet.tables.map(\.name), "links": sheet.hyperlinks.count])

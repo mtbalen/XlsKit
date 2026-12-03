@@ -128,6 +128,10 @@ struct Parsed: Sendable {
 
     struct Section: Sendable {
         var tokens: [Token] = []
+        /// The colour it shows in (`[Red]`, `[Color10]`), as RGB.
+        var color: UInt32?
+        /// The character a fill (`* `, `*-`) repeats across the cell; where it goes is `Parsed.fillMark` in the text.
+        var fill: Character?
         var condition: (op: String, value: Double)?
         var isDate = false
         var hasText = false
@@ -211,6 +215,14 @@ struct Parsed: Sendable {
     }
 
     static let colors: Set<String> = ["black", "blue", "cyan", "green", "magenta", "red", "white", "yellow"]
+    static let namedColors: [String: UInt32] = ["black": 0x000000, "blue": 0x0000FF, "cyan": 0x00FFFF, "green": 0x00FF00,
+                                                "magenta": 0xFF00FF, "red": 0xFF0000, "white": 0xFFFFFF, "yellow": 0xFFFF00]
+    /// Stands in the text a format makes for where its fill goes; taken out of the text `text(of:)` gives.
+    static let fillMark: Character = "\u{1F}"
+
+    static func unmarked(_ text: String) -> String {
+        text.contains(fillMark) ? text.replacingOccurrences(of: String(fillMark), with: "") : text
+    }
 
     static func section(_ chars: [Character]) -> Section {
         var section = Section()
@@ -247,6 +259,8 @@ struct Parsed: Sendable {
                 literal(" ")
                 at += 2
             case "*":
+                // One fill a section: the mark is where the cell's spare width goes, as this character repeated.
+                if section.fill == nil, at + 1 < chars.count { section.fill = chars[at + 1]; literal(String(Parsed.fillMark)) }
                 at += 2
             case "[":
                 var inner = ""
@@ -274,7 +288,12 @@ struct Parsed: Sendable {
                     if let next = rest.first, "<>=".contains(next) { op.append(next); rest = rest.dropFirst() }
                     if let value = Double(rest.trimmingCharacters(in: .whitespaces)) { section.condition = (op, value) }
                 }
-                // Colours ([Red], [Color12]) and anything else in brackets change nothing in text.
+                // Colours ([Red], [Color12]) change nothing in text, but are kept for drawing.
+                else if Self.colors.contains(lower) {
+                    section.color = Self.namedColors[lower]
+                } else if lower.hasPrefix("color"), let n = Int(lower.dropFirst(5)), (1...56).contains(n) {
+                    section.color = XlsColor.palette[n + 7]
+                }
             case "0", "#", "?":
                 tokens.append(.digit(c)); section.hasDigits = true; at += 1
             case ".":
@@ -348,7 +367,7 @@ struct Parsed: Sendable {
         }
         // A section of nothing but a colour or a condition ("[Red][<=100]") shows General; one of nothing at all
         // shows nothing.
-        if tokens.isEmpty, !chars.isEmpty {
+        if tokens.isEmpty || tokens == [.literal(String(Parsed.fillMark))], !chars.isEmpty {
             tokens = [.general]
             section.isGeneral = true
         }
@@ -366,9 +385,12 @@ struct Parsed: Sendable {
 
     // MARK: Choosing a section
 
-    func text(_ text: String) -> String {
+    func text(_ text: String) -> String { Self.unmarked(marked(text).text) }
+
+    /// Text as its section shows it, with the fill's mark, and the section.
+    func marked(_ text: String) -> (text: String, section: Section?) {
         // The text section, if there is one; otherwise text shows as it is.
-        guard let section = textSection else { return text }
+        guard let section = textSection else { return (text, nil) }
         var out = ""
         for token in section.tokens {
             switch token {
@@ -377,18 +399,23 @@ struct Parsed: Sendable {
             default: break
             }
         }
-        return out
+        return (out, section)
     }
 
     func number(_ value: Double, date1904: Bool, room: Int = 11) -> String {
-        guard value.isFinite else { return "#NUM!" }
+        Self.unmarked(marked(value, date1904: date1904, room: room).text)
+    }
+
+    /// A number as its section shows it, with the fill's mark, and the section.
+    func marked(_ value: Double, date1904: Bool, room: Int = 11) -> (text: String, section: Section?) {
+        guard value.isFinite else { return ("#NUM!", nil) }
         // A format with only a text section ("@") shows numbers as General.
-        guard !numeric.isEmpty else { return Self.general(value, room: room) }
+        guard !numeric.isEmpty else { return (Self.general(value, room: room), nil) }
         let (section, signed) = choose(value, numeric)
-        guard let section else { return Self.general(value, room: room) }
+        guard let section else { return (Self.general(value, room: room), nil) }
         let v = signed ? value : abs(value)
-        if section.isDate { return Self.date(v, section, date1904: date1904) }
-        return Self.render(v, section, room: room)
+        if section.isDate { return (Self.date(v, section, date1904: date1904), section) }
+        return (Self.render(v, section, room: room), section)
     }
 
     /// The section a number is shown with, and whether its minus sign is shown (not in a section for negatives).

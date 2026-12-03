@@ -1,7 +1,14 @@
 # XlsKit
 
 Excel workbooks (.xlsx) read in Swift, with no outside libraries: the zip, SpreadsheetML, shared strings and styles,
-and each cell's value shown as Excel shows it. DocxKit's and MsgKit's sibling.
+and each cell's value shown as Excel shows it, and a sheet laid out and drawn as Excel draws it. DocxKit's and
+MsgKit's sibling.
+
+![A cost report laid out by XlsKit: a merged title on a navy fill, accounting figures with the pound sign at the left, negatives in red, borders, a comment's red corner, rich text and wrapped text](docs/screenshot.png)
+
+*`docs/Example.xlsx` laid out by `XlsLayout` and drawn as a PNG, with row and column headings. Laid beside Excel's
+own window it's the same, down to B2: its date is too wide for its column, so Excel shows "####", and so does
+XlsKit.*
 
 - **Reads** the sheets in tab order (hidden and very hidden ones marked, chart sheets told apart), each cell's
   value (number, text, true or false, error) with the formula Excel last worked it out from, shared formulas written
@@ -26,12 +33,20 @@ and each cell's value shown as Excel shows it. DocxKit's and MsgKit's sibling.
   `.unitedKingdom` (15/03/2023, £, 18:00) are given, as Excel shows them.
 - **Dates**: `sheet.date(of: cell)` gives a cell shown as a date as a `Date` (in UTC: Excel's dates have no zone);
   `XlsNumberFormat.date(fromSerial:)` and `serial(from:)` convert either way.
+- **Lays out a sheet as Excel draws it**: `XlsLayout` gives columns and rows sized as Excel sizes them, each cell's
+  box (a merged block's whole box), its text in its fonts, aligned, indented, wrapped, rotated or shrunk as its style
+  says, text spilling over empty cells beside it and stopping at the next value, numbers too wide shown as "####",
+  General showing fewer digits in a narrow column, a format's fill spreading (`£` at the left, the figure at the
+  right), its colour (`[Red]`), fills, borders in every style, gridlines where Excel draws them, and a comment's
+  red corner. Draw it into any `CGContext` (`draw(in:)`), as a PNG (`png()`), or as HTML (`html()`) whose text can
+  be selected and copied; `reference(at:)` finds the cell under a point.
 - **Reads only what's wanted.** With `sheets: .onDemand` the workbook, its strings and styles are read first, and each
   sheet's cells only when `loaded()` asks for them.
 - **Keeps the file as it was.** Reading changes nothing. The zip can be written again with some parts replaced and
   every other part copied byte for byte (`workbook.zip.rewritten(replacing:)`), as DocxKit does.
 
-Foundation only (no AppKit): macOS 13 or later, iOS 16 or later.
+Foundation, with CoreGraphics, CoreText and ImageIO for the layout (no AppKit or UIKit): macOS 13 or later, iOS 16
+or later.
 
 ## Using it
 
@@ -63,6 +78,12 @@ try sheet.csv().write(to: csvURL, atomically: true, encoding: .utf8)
 for comment in sheet.comments {
     print(comment.reference, comment.author ?? "?", comment.text, comment.replies.count, "replies")
 }
+
+// Drawn as Excel draws it: a picture, a page, or into a view's context.
+let layout = try XlsLayout(sheet, options: .unitedKingdom, headings: true)
+try layout.png()?.write(to: pngURL)
+try layout.html().write(to: htmlURL, atomically: true, encoding: .utf8)
+layout.draw(in: context, flipped: true)    // UIKit's context, or a flipped NSView's
 
 // A large workbook: names now, cells when wanted.
 let book = try XlsReader.read(url, sheets: .onDemand)
@@ -137,6 +158,11 @@ and `grid()` and `csv()` throw rather than write out a used range of billions of
 - Built-in number formats (ids below 50) are Excel's whatever a file lists for them, as Excel takes them.
 - Excel writes a note beside each threaded comment, for versions without threads. Where a cell has a thread, the
   thread is its comment and the note is left out.
+- Excel's fonts (Calibri, Aptos) come inside Office, not with macOS or iOS. A layout measures text in the fonts the
+  computer has, and the font standing in for a missing one sets the column widths too (a column's width is counted
+  in its font's digits), so text keeps its proportion to its columns. An app that has the fonts can register them
+  (`CTFontManagerRegisterFontsForURL`); `scripts/render` does so with `--fonts`. HTML names Carlito, made to
+  Calibri's measure, after Calibri.
 - A theme colour's tint is applied in HLS, as Excel describes it. Excel's own swatches don't all come out of one
   formula, so a tinted colour may be up to two units from Excel's in a channel. Greys come out exact.
 
@@ -144,8 +170,8 @@ and `grid()` and `csv()` throw rather than write out a used range of billions of
 
 Older `.xls` files (BIFF; MsgKit's `CompoundFile` opens their container), `.xlsb`, and workbooks protected with a
 password (encrypted); calculating formulas; conditional formatting, data validation, charts, pictures, pivot tables
-and sheet protection read into the model (they stay in the file); a layout for showing a sheet (an `NSAttributedString`
-or HTML table, as DocxKit lays out documents); writing cells.
+and sheet protection read into the model (they stay in the file), and so not drawn; diagonal borders and pattern
+fills drawn as patterns (a pattern is drawn as its two colours mixed); writing cells.
 
 ## Tests
 
@@ -155,7 +181,10 @@ swift test
 
 The tests make their workbooks in code (`Tests/XlsKitTests/Fixtures.swift`), plus two real files: one written by
 Excel for the Mac, one by openpyxl, and Excel's answers for the number formats. Swift Testing, not XCTest. The
-oracle (`scripts/format-oracle/run.sh`) needs Excel; the corpus run (`scripts/corpus/run.sh`) needs git and openpyxl.
+oracle (`scripts/format-oracle/run.sh`) needs Excel; the corpus run (`scripts/corpus/run.sh`) needs git and openpyxl,
+and lays out and draws every sheet too. `scripts/render` draws a sheet as PNG and HTML (`docs/screenshot.png` is
+`render docs/Example.xlsx docs/screenshot.png --headings --uk --fonts "/Applications/Microsoft
+Excel.app/Contents/Resources/DFonts"`), and `scripts/example/make.py` writes `docs/Example.xlsx`.
 
 ## Licence
 
