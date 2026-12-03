@@ -23,7 +23,7 @@ extension XlsLayout {
             context.setFillColor(cgColor(fill))
             context.fill(cell.frame)
         }
-        stroke(gridLines, in: context)
+        stroke(gridLines, grid: true, in: context)
         if headings != .zero { drawHeadings(in: context, measure: &measure) }
         for cell in cells where !cell.runs.isEmpty {
             drawText(of: cell, in: context, measure: &measure)
@@ -241,7 +241,7 @@ extension XlsLayout {
         }
     }
 
-    private func stroke(_ lines: [Line], in context: CGContext) {
+    private func stroke(_ lines: [Line], grid: Bool = false, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
         context.setLineCap(.butt)
@@ -249,7 +249,7 @@ extension XlsLayout {
             context.setStrokeColor(cgColor(line.color))
             let vertical = line.from.x == line.to.x, horizontal = line.from.y == line.to.y
             if excel == .mac, vertical || horizontal {
-                strokeAsMac(line, vertical: vertical, in: context)
+                strokeAsMac(line, vertical: vertical, grid: grid, in: context)
                 continue
             }
             context.setLineDash(phase: 0, lengths: Self.dashes(line.style))
@@ -296,8 +296,9 @@ extension XlsLayout {
         }
     }
 
-    private func strokeAsMac(_ line: Line, vertical: Bool, in context: CGContext) {
-        // Along the line: from a point before its start, so corners meet.
+    private func strokeAsMac(_ line: Line, vertical: Bool, grid: Bool, in context: CGContext) {
+        // Along the line: from a point before its start, so corners meet; a gridline down a column from its start, as
+        // the one across the row above takes the corner (and a fill above hides it).
         let start = vertical ? min(line.from.y, line.to.y) : min(line.from.x, line.to.x)
         let end = vertical ? max(line.from.y, line.to.y) : max(line.from.x, line.to.x)
         let edge = vertical ? line.from.x : line.from.y
@@ -307,7 +308,8 @@ extension XlsLayout {
         for band in Self.macBands(line.style) {
             let middle = edge + (band.from + band.to) / 2
             context.setLineWidth(band.to - band.from)
-            let a = vertical ? CGPoint(x: middle, y: start - 1) : CGPoint(x: start - 1, y: middle)
+            let back: CGFloat = grid && vertical ? 0 : 1
+            let a = vertical ? CGPoint(x: middle, y: start - back) : CGPoint(x: start - back, y: middle)
             let b = vertical ? CGPoint(x: middle, y: end) : CGPoint(x: end, y: middle)
             context.strokeLineSegments(between: [a, b])
         }

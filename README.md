@@ -33,13 +33,17 @@ XlsKit.*
   `.unitedKingdom` (15/03/2023, £, 18:00) are given, as Excel shows them.
 - **Dates**: `sheet.date(of: cell)` gives a cell shown as a date as a `Date` (in UTC: Excel's dates have no zone);
   `XlsNumberFormat.date(fromSerial:)` and `serial(from:)` convert either way.
-- **Lays out a sheet as Excel draws it**: `XlsLayout` gives columns and rows sized as Excel sizes them, each cell's
-  box (a merged block's whole box), its text in its fonts, aligned, indented, wrapped, rotated or shrunk as its style
-  says, text spilling over empty cells beside it and stopping at the next value, numbers too wide shown as "####",
-  General showing fewer digits in a narrow column, a format's fill spreading (`£` at the left, the figure at the
-  right), its colour (`[Red]`), fills, borders in every style, gridlines where Excel draws them, and a comment's
-  red corner. Draw it into any `CGContext` (`draw(in:)`), as a PNG (`png()`), or as HTML (`html()`) whose text can
-  be selected and copied; `reference(at:)` finds the cell under a point.
+- **Lays out a sheet as Excel draws it**: `XlsLayout` gives columns and rows sized as Excel for the Mac sizes them
+  (rows fitted to their text as it fits them when it opens a file), each cell's box (a merged block's whole box), its
+  text in its fonts, aligned, indented, wrapped, turned, stacked or shrunk as its style says, text spilling over empty
+  cells beside it and stopping at the next value, numbers too wide shown as "####", General showing fewer digits in
+  a narrow column, a format's fill spreading (`£` at the left, the figure at the right), its colour (`[Red]`), fills,
+  borders in every style (diagonals too), gridlines where Excel draws them, and a comment's red corner. **Checked
+  against Excel itself**: every column, row and cell's text the same as Excel's in 24 workbooks, and 97% of the words
+  in its pictures of them drawn to the point where Excel draws them (see below). `excel: .windows` lays out as
+  Excel for Windows sizes things instead. Draw it into any `CGContext` (`draw(in:)`), as a PNG (`png()`), a PDF
+  (`pdf()`, its text kept as text), or as HTML (`html()`) whose text can be selected and copied; `reference(at:)`
+  finds the cell under a point.
 - **Reads only what's wanted.** With `sheets: .onDemand` the workbook, its strings and styles are read first, and each
   sheet's cells only when `loaded()` asks for them.
 - **Keeps the file as it was.** Reading changes nothing. The zip can be written again with some parts replaced and
@@ -127,6 +131,39 @@ closest (π in `??/??` is 22/7); the exponent is a multiple of the placeholders 
 `00.00E+0`); a format of one elapsed unit (`[s]`) counts negative and huge values too; built-in 47 is `mm:ss.0`, and
 39 and 40 have a space before their `;`, as 37 and 38 do; a section of only a colour or condition shows General.
 
+### Layout
+
+`Tests/XlsKitTests/Fixtures/ExcelLayout.json` is Excel's answer for layout: Excel for the Mac opened 24 workbooks
+(`Fixtures/Layout/`: column widths, row heights, 56 faces, sizes from 6 to 72 points in Calibri, Aptos Narrow, Arial,
+Times New Roman and others, alignment, spilling, fonts, fills, borders, merges and formats) and gave each column's
+and row's size and place, and each cell's text as shown; for five of them it drew each sheet as a PDF (Copy Picture).
+`scripts/layout-oracle/run.sh` asks again, one workbook at a time in the background. Every column, row and cell is
+the same as Excel's, and the picture test finds 1,853 of the pictures' 1,908 words drawn to a tenth of a point where
+Excel drew them (the rest are turned text, a point or two off, and columns narrower than a digit).
+
+What Excel for the Mac does, found this way:
+
+- A pixel is a point. A column's digit is the Normal font's "0", rounded to a point; a width of w characters is
+  `trunc((256w + trunc(128/digit)) / 256 × digit)` points, and a column without one about 10.7 digits (65 points
+  for Calibri 11).
+- Rows that don't set their height are fitted when the file opens: each line `round(k × size + 1)` points for the
+  face's own k (Calibri 1.269, Arial 1.212, Times 1.216), never less than the Normal font's, a wrapped line a point
+  more; a superscript or subscript two points more, both three, an accounting underline three.
+- Every glyph advances a whole point, with no kerning or ligatures. Text starts a quarter of its digit (rounded up)
+  from the left edge, ends 3 points from the right, and sits on a baseline its row's deepest descent (rounded) and a
+  point above the bottom. Centring rounds half a point up.
+- General shows one character fewer than its column's width in characters, at most 10 in a column of the default
+  width, and fills its cell with "#" if what it shows still doesn't fit; "####" is as many as fit with 5 points to
+  spare (3 where the digit is under 5), centred.
+- A row's height is fitted to wrapped text 8 points narrower than the column, but the text is wrapped within the
+  insets, so a row can have a line more than it shows.
+- Lines are bands of whole points: thin in the point before the edge, medium in the two, thick in two before and one
+  after; dashes run from the sheet's corner. Gridlines are #D4D4D4.
+- Superscript and subscript are drawn at two-thirds of the size, rounded, and raised or dropped by about 0.45 and
+  0.18 of it (measured at 11 points).
+- A format's `_x` is as wide as x and its `?` as wide as a digit; a fill reaches the right inset. Excel's own text of
+  such a cell counts its fill of spaces differently from how it draws it; the pictures are taken as right.
+
 ## Checked against other people's files
 
 `scripts/corpus/run.sh` fetches the test workbooks of Apache POI, calamine and excelize (474 files, many of them
@@ -170,8 +207,9 @@ and `grid()` and `csv()` throw rather than write out a used range of billions of
 
 Older `.xls` files (BIFF; MsgKit's `CompoundFile` opens their container), `.xlsb`, and workbooks protected with a
 password (encrypted); calculating formulas; conditional formatting, data validation, charts, pictures, pivot tables
-and sheet protection read into the model (they stay in the file), and so not drawn; diagonal borders and pattern
-fills drawn as patterns (a pattern is drawn as its two colours mixed); writing cells.
+and sheet protection read into the model (they stay in the file), and so not drawn; pattern fills drawn as patterns (a
+pattern is drawn as its two colours mixed); writing cells. Turned text is placed to within a point or two of
+Excel's, and slantDashDot borders drawn as thick dashes.
 
 ## Tests
 
@@ -180,8 +218,10 @@ swift test
 ```
 
 The tests make their workbooks in code (`Tests/XlsKitTests/Fixtures.swift`), plus two real files: one written by
-Excel for the Mac, one by openpyxl, and Excel's answers for the number formats. Swift Testing, not XCTest. The
-oracle (`scripts/format-oracle/run.sh`) needs Excel; the corpus run (`scripts/corpus/run.sh`) needs git and openpyxl,
+Excel for the Mac, one by openpyxl, and Excel's answers for the number formats and for layout. Swift Testing, not
+XCTest. The layout tests run where Excel is installed (they register its fonts from inside it), and the picture test
+where pdftotext is too (Homebrew's poppler). The oracles (`scripts/format-oracle/run.sh`,
+`scripts/layout-oracle/run.sh`) need Excel; the corpus run (`scripts/corpus/run.sh`) needs git and openpyxl,
 and lays out and draws every sheet too. `scripts/render` draws a sheet as PNG and HTML (`docs/screenshot.png` is
 `render docs/Example.xlsx docs/screenshot.png --headings --uk --fonts "/Applications/Microsoft
 Excel.app/Contents/Resources/DFonts"`), and `scripts/example/make.py` writes `docs/Example.xlsx`.
