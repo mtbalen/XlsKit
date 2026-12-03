@@ -23,8 +23,10 @@ public struct ZipFile: Sendable {
 
     public enum Failure: Error, Equatable {
         case notZip, unsupported, corrupt, tooBig
-        /// A member named so that it could point outside the package (`../x`, `/x`), or named twice.
+        /// A member named so that it could point outside the package (`../x`, `/x`).
         case badName(String)
+        /// Two members of one name: which is the part would be a guess.
+        case duplicateName(String)
     }
 
     /// Above this, a member unpacked is taken for a zip bomb: a sheet part this big holds some millions of cells.
@@ -54,7 +56,8 @@ public struct ZipFile: Sendable {
             if u32(position) == 0x0605_4B50 { end = position; break }
             position -= 1
         }
-        guard end >= 0 else { throw Failure.notZip }
+        // A zip cut short has its members' headers but not its directory: damaged, not something else.
+        guard end >= 0 else { throw data.starts(with: [0x50, 0x4B, 0x03, 0x04]) ? Failure.corrupt : Failure.notZip }
         let count = Int(u16(end + 10)), directorySize = Int(u32(end + 12)), directoryOffset = Int(u32(end + 16))
         guard count != 0xFFFF, directoryOffset != 0xFFFF_FFFF else { throw Failure.unsupported }
         guard directoryOffset + directorySize <= data.count else { throw Failure.corrupt }
@@ -66,7 +69,11 @@ public struct ZipFile: Sendable {
             let recordEnd = cursor + 46 + nameLength + extraLength + commentLength
             guard recordEnd <= data.count else { throw Failure.corrupt }
             let name = String(decoding: data[cursor + 46 ..< cursor + 46 + nameLength], as: UTF8.self)
-            guard Self.isSafe(name), index[name] == nil else { throw Failure.badName(name) }
+            // Some writers part folders with "\" (`xl\styles.xml`): read as "/", and held to the same rules.
+            // Part names are the same whatever their case (`Sheet1.xml` and its `sheet1.xml.rels`).
+            guard Self.isSafe(Self.normalized(name)) else { throw Failure.badName(name) }
+            let key = Self.key(name)
+            guard index[key] == nil else { throw Failure.duplicateName(name) }
             let flags = u16(cursor + 8), method = u16(cursor + 10)
             guard flags & 1 == 0 else { throw Failure.unsupported }                 // encrypted
             let compressedSize = Int(u32(cursor + 20)), size = Int(u32(cursor + 24))
@@ -74,7 +81,13 @@ public struct ZipFile: Sendable {
             guard compressedSize != 0xFFFF_FFFF, size != 0xFFFF_FFFF, localOffset != 0xFFFF_FFFF
             else { throw Failure.unsupported }
             guard localOffset + 30 <= data.count, u32(localOffset) == 0x0403_4B50 else { throw Failure.corrupt }
-            let start = localOffset + 30 + Int(u16(localOffset + 26)) + Int(u16(localOffset + 28))
+            let localNameLength = Int(u16(localOffset + 26))
+            let start = localOffset + 30 + localNameLength + Int(u16(localOffset + 28))
+            // The local header must name the member the directory does: where they differ, readers that go by one or
+            // the other would find different files (calamine's zip_local_header_mismatch.xlsx).
+            guard start <= data.count, localNameLength == nameLength,
+                  data[localOffset + 30 ..< localOffset + 30 + nameLength] == data[cursor + 46 ..< cursor + 46 + nameLength]
+            else { throw Failure.corrupt }
             var stop = start + compressedSize
             guard stop <= data.count else { throw Failure.corrupt }
             // A data descriptor follows the data when bit 3 is set: CRC and sizes, with or without its signature.
@@ -82,7 +95,7 @@ public struct ZipFile: Sendable {
                 stop += stop + 4 <= data.count && u32(stop) == 0x0807_4B50 ? 16 : 12
                 guard stop <= data.count else { throw Failure.corrupt }
             }
-            index[name] = members.count
+            index[key] = members.count
             members.append(Member(name: name, method: method, flags: flags, time: u16(cursor + 12),
                                   date: u16(cursor + 14), crc: u32(cursor + 16), compressedSize: compressedSize,
                                   size: size, localOffset: localOffset, localRange: localOffset ..< stop,
@@ -91,13 +104,20 @@ public struct ZipFile: Sendable {
         }
     }
 
+    static func normalized(_ name: String) -> String {
+        name.contains("\\") ? name.replacingOccurrences(of: "\\", with: "/") : name
+    }
+
+    /// What a member is looked up by: "/" for "\\", and its case folded, as a package's part names are compared.
+    static func key(_ name: String) -> String { normalized(name).lowercased() }
+
     /// A name that stays inside the package: no absolute path, no `..`, no backslashes or NULs.
     static func isSafe(_ name: String) -> Bool {
         guard !name.isEmpty, !name.hasPrefix("/"), !name.contains("\\"), !name.contains("\0") else { return false }
         return !name.split(separator: "/", omittingEmptySubsequences: false).contains("..")
     }
 
-    public func contains(_ name: String) -> Bool { index[name] != nil }
+    public func contains(_ name: String) -> Bool { index[Self.key(name)] != nil }
 
     /// The unpacked bytes of member `name`, or nil when there's no such member. Throws `tooBig` past
     /// `maxMemberBytes`.
@@ -110,7 +130,7 @@ public struct ZipFile: Sendable {
     /// `maxArchiveBytes`): throws `tooBig` when the member would take more, and takes its size off when it doesn't.
     /// The budget is the caller's, so the archive holds nothing that changes and can be read from any thread.
     public func read(_ name: String, budget: inout Int) throws -> Data? {
-        guard let at = index[name] else { return nil }
+        guard let at = index[Self.key(name)] else { return nil }
         let member = members[at]
         if member.method == 0, member.compressedSize != member.size { throw Failure.corrupt }
         guard member.size <= Self.maxMemberBytes, member.size <= budget else { throw Failure.tooBig }
@@ -134,44 +154,47 @@ public struct ZipFile: Sendable {
         var added: [(String, Data)] = []
         for (name, data) in replacing {
             guard Self.isSafe(name) else { throw Failure.badName(name) }
-            if index[name] != nil { fresh[name] = data } else { added.append((name, data)) }
+            if index[Self.key(name)] != nil { fresh[Self.key(name)] = data } else { added.append((name, data)) }
         }
         var writer = Writer()
-        for member in members {
-            if let data = fresh[member.name] {
-                writer.add(member.name, data, time: member.time, date: member.date)
+        // Each member where it lay in the file, the directory in its own order (some writers' differ).
+        var entries = [Data](repeating: Data(), count: members.count)
+        for i in members.indices.sorted(by: { members[$0].localOffset < members[$1].localOffset }) {
+            let member = members[i]
+            if let data = fresh[Self.key(member.name)] {
+                entries[i] = writer.add(member.name, data, time: member.time, date: member.date)
             } else {
-                writer.copy(member, from: data)
+                entries[i] = writer.copy(member, from: data)
             }
         }
         let (time, date) = Self.dosNow()
-        for (name, data) in added { writer.add(name, data, time: time, date: date) }
-        return writer.finish()
+        for (name, data) in added { entries.append(writer.add(name, data, time: time, date: date)) }
+        return writer.finish(entries)
     }
 
     /// A new zip of these members, in this order (for tests, and for new documents).
     public static func make(_ members: [(name: String, data: Data)]) -> Data {
         var writer = Writer()
         let (time, date) = dosNow()
-        for (name, data) in members { writer.add(name, data, time: time, date: date) }
-        return writer.finish()
+        var entries: [Data] = []
+        for (name, data) in members { entries.append(writer.add(name, data, time: time, date: date)) }
+        return writer.finish(entries)
     }
 
     private struct Writer {
         var out = Data()
-        var directory = Data()
-        var count = 0
 
-        mutating func copy(_ member: Member, from source: Data) {
+        /// Copies the member's local header and data as they are, and gives its directory entry.
+        mutating func copy(_ member: Member, from source: Data) -> Data {
             let offset = out.count
             out.append(source[member.localRange])
             var central = member.central
             central.replaceSubrange(42 ..< 46, with: le32(UInt32(offset)))
-            directory.append(central)
-            count += 1
+            return central
         }
 
-        mutating func add(_ name: String, _ data: Data, time: UInt16, date: UInt16) {
+        /// Writes a new member, and gives its directory entry.
+        mutating func add(_ name: String, _ data: Data, time: UInt16, date: UInt16) -> Data {
             let packed = ZipFile.deflate(data)
             let method: UInt16 = packed == nil ? 0 : 8
             let body = packed ?? data
@@ -194,12 +217,14 @@ public struct ZipFile: Sendable {
             central.append(le32(UInt32(data.count))); central.append(le16(UInt16(nameBytes.count)))
             central.append(le16(0)); central.append(le16(0)); central.append(le16(0)); central.append(le16(0))
             central.append(le32(0)); central.append(le32(UInt32(offset))); central.append(nameBytes)
-            directory.append(central)
-            count += 1
+            return central
         }
 
-        mutating func finish() -> Data {
+        /// The directory, these entries in this order, and its end.
+        mutating func finish(_ entries: [Data]) -> Data {
             let offset = out.count
+            let directory = entries.reduce(into: Data()) { $0.append($1) }
+            let count = entries.count
             out.append(directory)
             out.append(le32(0x0605_4B50)); out.append(le16(0)); out.append(le16(0))
             out.append(le16(UInt16(count))); out.append(le16(UInt16(count)))
@@ -282,5 +307,5 @@ public struct ZipFile: Sendable {
     }
 }
 
-private func le16(_ value: UInt16) -> Data { Data([UInt8(value & 0xFF), UInt8(value >> 8)]) }
-private func le32(_ value: UInt32) -> Data { le16(UInt16(value & 0xFFFF)) + le16(UInt16(value >> 16)) }
+func le16(_ value: UInt16) -> Data { Data([UInt8(value & 0xFF), UInt8(value >> 8)]) }
+func le32(_ value: UInt32) -> Data { le16(UInt16(value & 0xFFFF)) + le16(UInt16(value >> 16)) }

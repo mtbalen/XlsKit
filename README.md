@@ -70,14 +70,18 @@ let costs = try book.sheet(named: "Costs")?.loaded()
 ```
 
 A cell's `value` is what the file holds: for a formula, the result Excel last saved (XlsKit doesn't calculate).
-A file that isn't a workbook, or is too damaged to read, throws `XlsError.unreadable` with the reason in plain words.
+A file that isn't a workbook, or is too damaged to read, throws `XlsError.unreadable` with the reason in plain words
+(an encrypted workbook and an older .xls are told apart).
 
 ## Safety
 
 A .xlsx comes from anywhere, so it's read with care. The zip is read as DocxKit reads it: names that would leave the
 package are refused, a member claiming to be huge isn't unpacked, all that's unpacked in one reading is held to 512 MB,
-and each member's checksum is checked. The XML is read by a small scanner of XlsKit's own, not a tree, so a part
-nested however deep can't exhaust the stack; a DOCTYPE is refused, so there are no entities but XML's own. Cell
+each member's checksum is checked, and its own header must name it as the directory does. Shared strings count
+against that limit each time a cell repeats them, and `grid()` and `csv()` refuse a used range of more than ten
+million cells (`XlsError.tooLarge`) rather than write it out. The XML is read by a small scanner of XlsKit's own,
+not a tree, so a part nested however deep can't exhaust the stack; a DOCTYPE is refused, so there are no entities but
+XML's own. Cell
 references off Excel's sheet (past row 1,048,576 or column XFD), string and style indexes that point nowhere, and
 format codes past any Excel allows are passed over or cut short. The tests include workbooks whose parts are damaged
 at random, and format codes made at random.
@@ -101,6 +105,29 @@ its sign (`0.00`), but a mixed fraction keeps it (`-0    `); fractions are the l
 closest (π in `??/??` is 22/7); the exponent is a multiple of the placeholders before the point (`01.23E+6` in
 `00.00E+0`); a format of one elapsed unit (`[s]`) counts negative and huge values too; built-in 47 is `mm:ss.0`, and
 39 and 40 have a space before their `;`, as 37 and 38 do; a section of only a colour or condition shows General.
+
+## Checked against other people's files
+
+`scripts/corpus/run.sh` fetches the test workbooks of Apache POI, calamine and excelize (474 files, many of them
+written to break readers: fuzzed, bombs, odd writers) and reads each with XlsKit and with openpyxl, comparing every
+cell's value and formula, the sheets, and the merges, and writing each workbook again to check it comes out byte for
+byte. Nothing crashes or hangs. 397 come out the same as openpyxl reads them, and each of the rest was looked at:
+
+- 34 are refused, each for what it is: encrypted, damaged or cut short, XML bombs (a DTD), a part named twice, a
+  member whose own header names another part, unpacking to far more than a workbook could, no sheets. openpyxl
+  refuses all but five, each a test that a reader should refuse: POI's two of a part named twice (once differing
+  only in case), POI's strings bomb, calamine's header naming another part, and excelize's workbook of no sheets.
+- 27 differ, where openpyxl is the one that's wrong or reads less: it doesn't read strict OOXML files or Excel 2007's
+  beta format, leaves `_x000D_` (a carriage return) as it is, drops a formula's result when it's empty text, loses
+  a time's last digits through `datetime`, and moves shared formulas' spaces and line breaks.
+- 16 are read by XlsKit and refused by openpyxl (a cell whose reference is only `B` is placed after the last, as
+  POI places it).
+
+What it found, and XlsKit now does: part names with `\` for `/` and in any case (`Sheet1.xml` with
+`sheet1.xml.rels`), as a package's names are compared; a workbook whose package relationships are damaged is found
+where it always is; a time alone in an ISO date cell; shared strings written as Excel 2007's beta wrote them; a zip whose members lie in an order unlike its directory's is
+written again as it was; shared strings that repeat one huge string into many cells count against the unpacking limit;
+and `grid()` and `csv()` throw rather than write out a used range of billions of cells.
 
 ## Notes on Excel's files
 
@@ -126,8 +153,9 @@ or HTML table, as DocxKit lays out documents); writing cells.
 swift test
 ```
 
-The tests make their workbooks in code (`Tests/XlsKitTests/Fixtures.swift`), plus two real files: one written by Excel for the Mac, one by openpyxl.
-Swift Testing, not XCTest.
+The tests make their workbooks in code (`Tests/XlsKitTests/Fixtures.swift`), plus two real files: one written by
+Excel for the Mac, one by openpyxl, and Excel's answers for the number formats. Swift Testing, not XCTest. The
+oracle (`scripts/format-oracle/run.sh`) needs Excel; the corpus run (`scripts/corpus/run.sh`) needs git and openpyxl.
 
 ## Licence
 

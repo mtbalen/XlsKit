@@ -48,8 +48,13 @@ enum SheetReader {
                                      customStyle ? tag.attr("s").flatMap { Int($0) } : nil)
                 case "c":
                     cellOpen = true
-                    if let r = tag.attr("r") {
-                        if let parsed = XlsCellReference(r) { reference = parsed; cellValid = true } else { cellValid = false }
+                    // A reference off the sheet is passed over; one that isn't a reference at all (`r="B"`, as Apache
+                    // POI's invalid_cell_reference.xlsx has it) is placed as if there were none: after the last.
+                    let r = tag.attr("r")
+                    if let r, let parsed = XlsCellReference(r) {
+                        reference = parsed; cellValid = true
+                    } else if let r, r.contains(where: \.isNumber) {
+                        cellValid = false
                     } else {
                         reference = XlsCellReference(row: max(rowIndex, 0), column: column + 1)
                         cellValid = rowIndex >= 0 && column + 1 < XlsCellReference.maxColumns
@@ -99,6 +104,12 @@ enum SheetReader {
                     cellOpen = false
                     guard cellValid, rowIndex >= 0, rowIndex < XlsCellReference.maxRows else { continue }
                     let value = cellValue(type: type, value: valueText, inline: inlineText, book: book)
+                    // A shared string is held once however many cells show it, but each is text to write out: counted
+                    // against the reading's budget, a file pointing 12,000 cells at a string of a megabyte is refused.
+                    if type == "s", case .text(let text) = value {
+                        budget -= text.utf8.count
+                        if budget < 0 { throw ZipFile.Failure.tooBig }
+                    }
                     let formula = makeFormula(formulaText, formulaAttributes, at: reference, masters: &masters)
                     var rich: XlsRichText?
                     if type == "s", let index = valueText.flatMap({ Int($0.trimmingCharacters(in: .whitespaces)) }) {
@@ -192,9 +203,11 @@ enum SheetReader {
         }
     }
 
-    /// An ISO 8601 date and time (`2024-05-01`, `2024-05-01T10:30:00.5Z`, `T10:30:00`) as a serial.
+    /// An ISO 8601 date and time (`2024-05-01`, `2024-05-01T10:30:00.5Z`, `T10:30:00`, or a time alone, `10:30:00`)
+    /// as a serial.
     static func isoSerial(_ text: String, date1904: Bool) -> Double? {
-        let parts = text.split(separator: "T", maxSplits: 1, omittingEmptySubsequences: false)
+        var parts = text.split(separator: "T", maxSplits: 1, omittingEmptySubsequences: false)
+        if parts.count == 1, text.contains(":") { parts = ["", parts[0]] }
         var days = 0.0
         if let datePart = parts.first, !datePart.isEmpty {
             let ymd = datePart.split(separator: "-").compactMap { Int($0) }

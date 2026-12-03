@@ -40,10 +40,10 @@ import Testing
         #expect(sheet.date(of: sheet["A3"]!) == ISO8601DateFormatter().date(from: "2023-03-15T00:00:00Z"))
         #expect(sheet.date(of: sheet["B2"]!) == nil)
         #expect(sheet.usedRange?.description == "A1:E3")
-        #expect(sheet.grid() == [["Item", "Amount", "", "", ""],
+        #expect(try sheet.grid() == [["Item", "Amount", "", "", ""],
                                  ["Rent", "1234.5", "TRUE", "#DIV/0!", "inline"],
                                  ["15 Mar 2023", "Rent!", "", "", ""]])
-        #expect(sheet.csv() == "Item,Amount,,,\r\nRent,1234.5,TRUE,#DIV/0!,inline\r\n15 Mar 2023,Rent!,,,\r\n")
+        #expect(try sheet.csv() == "Item,Amount,,,\r\nRent,1234.5,TRUE,#DIV/0!,inline\r\n15 Mar 2023,Rent!,,,\r\n")
     }
 
     @Test func builtInShortDateFollowsOptions() throws {
@@ -245,6 +245,17 @@ import Testing
         #expect(sheet["B1"]?.value == .text("Hi & bye ☺"))
     }
 
+    @Test func isoDatesAndTimes() {
+        #expect(SheetReader.isoSerial("2023-03-15T18:00:00", date1904: false) == 45000.75)
+        #expect(SheetReader.isoSerial("2021-01-01", date1904: false) == 44197)
+        // A time alone, as calamine's date_iso.xlsx has it: a fraction of a day.
+        #expect(SheetReader.isoSerial("10:10:10", date1904: false) == 36610.0 / 86400)  // 10 h 10 min 10 s
+        #expect(SheetReader.isoSerial("T06:00:00", date1904: false) == 0.25)
+        #expect(SheetReader.isoSerial("1900-02-28", date1904: false) == 59)
+        #expect(SheetReader.isoSerial("1900-03-01", date1904: false) == 61)
+        #expect(SheetReader.isoSerial("soon", date1904: false) == nil)
+    }
+
     @Test func onDemand() throws {
         let data = Made.xlsx([Made.Sheet(name: "A", xml: Made.sheetData([[("A1", "", "<v>1</v>")]])),
                               Made.Sheet(name: "B", xml: Made.sheetData([[("A1", "", "<v>2</v>")]]))])
@@ -279,6 +290,100 @@ import Testing
         #expect(reason(ZipFile.make([("a.txt", Data("a".utf8))]))?.contains("no workbook") == true)
     }
 
+    @Test func backslashesInPartNamesAreFolders() throws {
+        // As some writers have it (Apache POI's 49609.xlsx, calamine's backward_slash_part_name.xlsx).
+        let base = try ZipFile(data: Made.xlsx([Made.Sheet(name: "S", xml: Made.sheetData([[("A1", "", "<v>7</v>")]]))]))
+        let members = try base.members.map { ($0.name.replacingOccurrences(of: "/", with: "\\"), try base.read($0.name)!) }
+        let data = ZipFile.make(members)
+        #expect(try XlsReader.read(data).sheets[0]["A1"]?.value == .number(7))
+        // Written again, the names stay as they were.
+        #expect(try ZipFile(data: data).rewritten(replacing: []) == data)
+        #expect(reason(ZipFile.make([("xl\\..\\..\\evil", Data())]))?.contains("isn't allowed") == true)
+    }
+
+    @Test func membersOutOfDirectoryOrderAreWrittenAgainAsTheyWere() throws {
+        // Apache POI's 47889.xlsx: the members lie in the file in an order unlike the directory's.
+        let original = Made.xlsx([Made.Sheet(name: "S", xml: Made.sheetData([[("A1", "", "<v>3</v>")]]))])
+        let zip = try ZipFile(data: original)
+        // The members' bodies written last first; the directory left in its own order.
+        var body = Data()
+        var offsets = [Int](repeating: 0, count: zip.members.count)
+        for i in zip.members.indices.reversed() {
+            offsets[i] = body.count
+            body.append(original[zip.members[i].localRange])
+        }
+        var directory = Data()
+        for (i, member) in zip.members.enumerated() {
+            var central = member.central
+            central.replaceSubrange(42 ..< 46, with: le32(UInt32(offsets[i])))
+            directory.append(central)
+        }
+        let n = UInt16(zip.members.count)
+        var shuffled = body
+        shuffled.append(directory)
+        shuffled.append(le32(0x0605_4B50)); shuffled.append(le16(0)); shuffled.append(le16(0))
+        shuffled.append(le16(n)); shuffled.append(le16(n))
+        shuffled.append(le32(UInt32(directory.count))); shuffled.append(le32(UInt32(body.count)))
+        shuffled.append(le16(0))
+        let again = try ZipFile(data: shuffled)
+        #expect(try XlsReader.read(shuffled).sheets[0]["A1"]?.value == .number(3))
+        #expect(try again.rewritten(replacing: []) == shuffled)
+    }
+
+    @Test func partNamesAreTheSameWhateverTheirCase() throws {
+        // Apache POI's 123233_charts.xlsx: Sheet1.xml, with its relationships in sheet1.xml.rels.
+        let note = "<comments xmlns=\"\(Made.main)\"><authors><author>A</author></authors><commentList><comment ref=\"A1\" authorId=\"0\"><text><t>Hello</t></text></comment></commentList></comments>"
+        let data = Made.xlsx([Made.Sheet(name: "S", xml: Made.sheetData([[("A1", "", "<v>1</v>")]]),
+                                         parts: [("comments1.xml", "\(Made.rel)/comments", note)])])
+        let zip = try ZipFile(data: data)
+        let members = try zip.members.map { member in
+            (member.name == "xl/worksheets/sheet1.xml" ? "xl/worksheets/Sheet1.xml" : member.name, try zip.read(member.name)!)
+        }
+        let renamed = ZipFile.make(members)
+        #expect(try XlsReader.read(renamed).sheets[0].comments.first?.text == "Hello")
+        #expect(reason(ZipFile.make([("a.xml", Data("<a/>".utf8)), ("A.xml", Data("<b/>".utf8))]))?.contains("two parts") == true)
+    }
+
+    @Test func aCellWhoseReferenceIsntOneFollowsTheLast() throws {
+        let xml = Made.sheetData([[("A1", "t=\"inlineStr\"", "<is><t>First</t></is>"), ("B", "t=\"inlineStr\"", "<is><t>Second</t></is>"),
+                                   ("XFE1", "", "<v>1</v>")]])
+        let sheet = try Made.read(Made.xlsx([Made.Sheet(name: "S", xml: xml)])).sheets[0]
+        #expect(sheet["B1"]?.value == .text("Second"))
+        #expect(Array(sheet.cells).count == 2)
+    }
+
+    @Test func aLocalHeaderNamingAnotherPartIsDamage() {
+        var data = Made.xlsx([Made.Sheet(name: "S", xml: "<sheetData/>")])
+        // The first member's local header names "_Content_Types].xml"; the directory still says "[Content_Types].xml".
+        #expect(data[30] == UInt8(ascii: "["))
+        data[30] = UInt8(ascii: "_")
+        #expect(reason(data)?.contains("damaged") == true)
+    }
+
+    @Test func twoPartsOfOneNameAreRefused() {
+        let data = ZipFile.make([("a.xml", Data("<a/>".utf8)), ("a.xml", Data("<b/>".utf8))])
+        #expect(reason(data)?.contains("two parts named a.xml") == true)
+    }
+
+    @Test func aZipCutShortIsDamaged() {
+        let data = Made.xlsx([Made.Sheet(name: "S", xml: "<sheetData/>")])
+        #expect(reason(data.prefix(data.count / 2))?.contains("damaged") == true)
+    }
+
+    @Test func encryptedIsToldFromOldXls() {
+        let header: [UInt8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]
+        let name = "EncryptionInfo".utf16.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] }
+        #expect(reason(Data(header + [UInt8](repeating: 0, count: 600) + name))?.contains("password") == true)
+        #expect(reason(Data(header + [UInt8](repeating: 0, count: 600)))?.contains(".xls") == true)
+    }
+
+    @Test func damagedPackageRelationshipsFallBackToTheWorkbook() throws {
+        // Apache POI's xlsx-corrupted.xlsx: _rels/.rels is the word CORRUPTED. Excel repairs it; so does reading.
+        let data = try ZipFile(data: Made.xlsx([Made.Sheet(name: "S", xml: Made.sheetData([[("A1", "", "<v>1</v>")]]))]))
+            .rewritten(replacing: [("_rels/.rels", Data("CORRUPTED".utf8))])
+        #expect(try XlsReader.read(data).sheets[0]["A1"]?.value == .number(1))
+    }
+
     @Test func doctypeIsRefused() {
         let evil = "<!DOCTYPE x [<!ENTITY a \"aaaa\"><!ENTITY b \"&a;&a;&a;\">]><worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>&b;</t></is></c></row></sheetData></worksheet>"
         let base = Made.xlsx([Made.Sheet(name: "S", xml: "")])
@@ -303,6 +408,27 @@ import Testing
         #expect(sheet["A2"]?.value == .empty)
         #expect(sheet.text(at: XlsCellReference("B2")!) == "5")
         #expect(sheet["C2"]?.value == .text("not a number"))
+    }
+
+    @Test func oneHugeSharedStringInManyCellsIsRefused() throws {
+        // A megabyte of text shown in 1,000 cells is a gigabyte to write out (Apache POI's poc-shared-strings.xlsx
+        // has 12,000): held once, but counted for each cell against what one reading may unpack.
+        let cells = (1...1000).map { [("A\($0)", "t=\"s\"", "<v>0</v>")] }
+        let data = Made.xlsx([Made.Sheet(name: "S", xml: Made.sheetData(cells))], strings: [String(repeating: "x", count: 1 << 20)])
+        #expect(reason(data)?.contains("far bigger") == true)
+        // A string shown many times but small reads as ever.
+        let small = Made.xlsx([Made.Sheet(name: "S", xml: Made.sheetData(cells))], strings: [String(repeating: "x", count: 1000)])
+        #expect(try XlsReader.read(small).sheets[0].rows.count == 1000)
+    }
+
+    @Test func aUsedRangeTooBigToWriteOutThrows() throws {
+        // A value in A1 and one in XFD1048576 (calamine's oversized_sparse_range.xlsx): 17 billion places.
+        let data = Made.xlsx([Made.Sheet(name: "S", xml: Made.sheetData([[("A1", "", "<v>1</v>")], [("XFD1048576", "", "<v>2</v>")]]))])
+        let sheet = try XlsReader.read(data).sheets[0]
+        #expect(sheet.usedRange?.description == "A1:XFD1048576")
+        #expect(throws: XlsError.tooLarge(places: 1_048_576 * 16_384, limit: XlsSheet.defaultPlaceLimit)) { try sheet.csv() }
+        #expect(try sheet.grid(XlsRange("A1:B2")!) == [["1", ""], ["", ""]])
+        #expect(try sheet.grid(XlsRange("XFC1048576:XFD1048576")!) == [["", "2"]])
     }
 
     @Test func damagedAtRandomNeverCrashes() throws {
@@ -330,7 +456,7 @@ import Testing
             }
             let damaged = try zip.rewritten(replacing: replacing)
             if let book = try? XlsReader.read(damaged) {
-                for sheet in book.sheets { _ = sheet.csv() }
+                for sheet in book.sheets { _ = try sheet.csv() }
             }
             // The zip damaged too.
             var raw = [UInt8](damaged)
@@ -356,7 +482,7 @@ import Testing
         #expect(book.sheets.map(\.name) == ["Summary", "Notes"])
         #expect(book.sheets[1].state == .hidden)
         let sheet = book.sheets[0]
-        #expect(sheet.csv() == "Claim,Amount (£)\r\nDelay,\"£125,000.50\"\r\nDate,1 May 2024 14:30\r\nShare,37.5%\r\nTotal,\r\nMerged,\r\nLink,\r\n")
+        #expect(try sheet.csv() == "Claim,Amount (£)\r\nDelay,\"£125,000.50\"\r\nDate,1 May 2024 14:30\r\nShare,37.5%\r\nTotal,\r\nMerged,\r\nLink,\r\n")
         #expect(sheet["B5"]?.formula?.text == "B2*B4")
         #expect(sheet.date(of: sheet["B3"]!) == ISO8601DateFormatter().date(from: "2024-05-01T14:30:00Z"))
         #expect(sheet.mergedCells == [XlsRange("A6:B6")!])
@@ -386,7 +512,7 @@ extension RealFileTests {
         #expect(book.themeColors.count == 12)
 
         let costs = book.sheets[0]
-        #expect(costs.grid() == [
+        #expect(try costs.grid() == [
             ["Claim file", "Amount", "Share", "Weighted"],
             ["Delay", "125,000.50", "40.0%", "£50,000"],
             ["Disruption", "48,250.25", "25.0%", "£12,063"],
@@ -426,12 +552,12 @@ extension RealFileTests {
         #expect(book.rgb(book.styles.font(forStyle: costs["A1"]!.style)!.color!) == book.themeColors[10])   // hyperlink colour
 
         let workings = book.sheets[1]
-        #expect(workings.grid() == [["hidden working"], ["703160.2125"]])
+        #expect(try workings.grid() == [["hidden working"], ["703160.2125"]])
         #expect(workings["A2"]?.formula?.text == "Costs!B7/2")
 
         let text = book.sheets[2]
-        #expect(text.grid() == [["Café – ünïcödé"], ["  leading and trailing  "], ["Line one\nLine two"], ["00123"], ["3/15/2023"]])
-        #expect(text.csv() == "Café – ünïcödé\r\n  leading and trailing  \r\n\"Line one\nLine two\"\r\n00123\r\n3/15/2023\r\n")
+        #expect(try text.grid() == [["Café – ünïcödé"], ["  leading and trailing  "], ["Line one\nLine two"], ["00123"], ["3/15/2023"]])
+        #expect(try text.csv() == "Café – ünïcödé\r\n  leading and trailing  \r\n\"Line one\nLine two\"\r\n00123\r\n3/15/2023\r\n")
 
         // Read on demand, the same; written again with nothing replaced, the same bytes.
         let lazy = try XlsReader.read(url, sheets: .onDemand)

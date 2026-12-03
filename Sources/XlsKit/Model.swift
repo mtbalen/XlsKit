@@ -3,10 +3,14 @@ import Foundation
 public enum XlsError: Error, LocalizedError, Equatable {
     /// Not a workbook, or one that can't be read; the reason in plain words.
     case unreadable(String)
+    /// A block asked for as text (`grid`, `csv`) with more places than the limit given.
+    case tooLarge(places: Int, limit: Int)
 
     public var errorDescription: String? {
         switch self {
         case .unreadable(let why): "This workbook can't be read: \(why)."
+        case .tooLarge(let places, let limit):
+            "This block has \(places.formatted()) cells, more than the \(limit.formatted()) asked for at most."
         }
     }
 }

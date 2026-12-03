@@ -26,8 +26,10 @@ public enum XlsReader {
 
     public static func read(_ data: Data, sheets: Sheets = .all) throws -> XlsWorkbook {
         if data.starts(with: [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
-            throw XlsError.unreadable(
-                "it's an older Excel file (.xls), or a workbook protected with a password, which XlsKit doesn't read yet")
+            // A compound file: an encrypted .xlsx has an EncryptionInfo stream, named in UTF-16 in its directory.
+            let encrypted = data.range(of: Data("EncryptionInfo".utf16.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] })) != nil
+            throw XlsError.unreadable(encrypted ? "it's protected with a password (encrypted), which XlsKit can't open"
+                                                : "it's an older Excel file (.xls), which XlsKit doesn't read yet")
         }
         let zip: ZipFile
         do { zip = try ZipFile(data: data) } catch let failure as ZipFile.Failure {
@@ -60,6 +62,7 @@ public enum XlsReader {
         case .corrupt: "the file is damaged"
         case .tooBig: "it's far bigger unpacked than a workbook should be"
         case .badName(let name): "it holds a part with a name that isn't allowed (\(name))"
+        case .duplicateName(let name): "it holds two parts named \(name)"
         }
     }
 }
@@ -128,8 +131,11 @@ enum Parts {
 
 enum WorkbookReader {
     static func read(_ zip: ZipFile, budget: inout Int) throws -> XlsWorkbook {
-        let package = try Parts.relationships(in: zip, for: "", budget: &budget)
-        guard let main = Parts.first(package, type: "/officeDocument"), zip.contains(main) else {
+        // The package's relationships name the workbook part; where they're missing or damaged, Excel repairs the
+        // file from the part's usual place.
+        let package = (try? Parts.relationships(in: zip, for: "", budget: &budget)) ?? [:]
+        let named = Parts.first(package, type: "/officeDocument").flatMap { zip.contains($0) ? $0 : nil }
+        guard let main = named ?? ["xl/workbook.xml", "xl/workbook.bin"].first(where: zip.contains) else {
             throw XlsError.unreadable("it has no workbook inside")
         }
         if main.hasSuffix(".bin") {
@@ -223,8 +229,9 @@ enum WorkbookReader {
         var strings: [String] = []
         var rich: [Int: XlsRichText] = [:]
         while let event = try scanner.next() {
-            guard case .start(let tag) = event, tag.name == "si" else { continue }
-            let (text, runs) = try RichTextReader.read(&scanner, until: "si")
+            // Excel 2007's beta wrote each item as <sstItem>.
+            guard case .start(let tag) = event, tag.name == "si" || tag.name == "sstItem" else { continue }
+            let (text, runs) = try RichTextReader.read(&scanner, until: tag.name)
             if let runs { rich[strings.count] = runs }
             strings.append(text)
         }
