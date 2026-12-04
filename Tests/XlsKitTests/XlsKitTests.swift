@@ -266,6 +266,21 @@ import Testing
         #expect(try book.loaded().sheets.map { $0["A1"]?.value } == [.number(1), .number(2)])
     }
 
+    @Test func forEachRowStreamsAndStops() throws {
+        let rows = (1...5).map { [("A\($0)", "", "<v>\($0)</v>")] }
+        let book = try Made.read(Made.xlsx([Made.Sheet(name: "A", xml: Made.sheetData(rows))]), sheets: .onDemand)
+        var seen: [XlsValue] = []
+        try book.sheets[0].forEachRow { row in
+            seen.append(row.cells[0].value)
+            return seen.count < 3
+        }
+        #expect(seen == [.number(1), .number(2), .number(3)])
+        #expect(!book.sheets[0].isLoaded)
+        var all = 0
+        try book.sheets[0].loaded().forEachRow { _ in all += 1; return true }   // a loaded sheet gives the rows it holds
+        #expect(all == 5)
+    }
+
     @Test func rewritingKeepsUntouchedPartsByteForByte() throws {
         let data = Made.xlsx([Made.Sheet(name: "A", xml: Made.sheetData([[("A1", "", "<v>1</v>")]]))], strings: ["x"])
         let book = try Made.read(data)

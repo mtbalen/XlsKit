@@ -45,7 +45,8 @@ XlsKit.*
   (`pdf()`, its text kept as text), or as HTML (`html()`) whose text can be selected and copied; `reference(at:)`
   finds the cell under a point.
 - **Reads only what's wanted.** With `sheets: .onDemand` the workbook, its strings and styles are read first, and each
-  sheet's cells only when `loaded()` asks for them.
+  sheet's cells only when `loaded()` asks for them; `forEachRow` streams a sheet's rows without keeping them, and
+  stops when told, so the first rows of a sheet of a million cost only those rows.
 - **Keeps the file as it was.** Reading changes nothing. The zip can be written again with some parts replaced and
   every other part copied byte for byte (`workbook.zip.rewritten(replacing:)`), as DocxKit does.
 
@@ -93,6 +94,13 @@ layout.draw(in: context, flipped: true, rect: dirtyRect)   // only the part a vi
 // A large workbook: names now, cells when wanted.
 let book = try XlsReader.read(url, sheets: .onDemand)
 let costs = try book.sheet(named: "Costs")?.loaded()
+// Or its rows one at a time, without keeping them: return false to stop.
+var kept = 0
+try book.sheets[0].forEachRow { row in
+    for cell in row.cells { print(book.sheets[0].text(of: cell)) }
+    kept += 1
+    return kept < 100
+}
 ```
 
 A cell's `value` is what the file holds: for a formula, the result Excel last saved (XlsKit doesn't calculate).

@@ -1,7 +1,9 @@
 import Foundation
 
 enum SheetReader {
-    static func load(_ sheet: inout XlsSheet, budget: inout Int) throws {
+    /// Reads the sheet's part into `sheet`; or, given `each`, hands it each row as it's read and keeps none, stopping
+    /// when `each` returns false (the sheet's comments, links and tables then aren't read).
+    static func load(_ sheet: inout XlsSheet, budget: inout Int, each: ((XlsRow) throws -> Bool)? = nil) throws {
         let book = sheet.book
         guard let data = try book.zip.read(sheet.part, budget: &budget) else {
             sheet.isLoaded = true
@@ -33,7 +35,7 @@ enum SheetReader {
         var inFirstView = false
         var rawLinks: [XMLScanner.Tag] = []
 
-        while let event = try scanner.next() {
+        scan: while let event = try scanner.next() {
             switch event {
             case .start(let tag):
                 switch tag.name {
@@ -133,16 +135,21 @@ enum SheetReader {
                         cells = byColumn.keys.sorted().map { byColumn[$0]! }
                     }
                     let attributes = rowAttributes ?? (nil, false, 0, nil, false)
-                    if let last = rows.last, last.index >= rowIndex { inOrder = false }
-                    rows.append(XlsRow(index: rowIndex, cells: cells, height: attributes.height, customHeight: attributes.custom,
-                                       hidden: attributes.hidden,
-                                       outlineLevel: attributes.outline, style: attributes.style))
+                    let row = XlsRow(index: rowIndex, cells: cells, height: attributes.height, customHeight: attributes.custom,
+                                     hidden: attributes.hidden, outlineLevel: attributes.outline, style: attributes.style)
                     cells = []
                     rowAttributes = nil
+                    if let each {
+                        if try !each(row) { break scan }
+                        continue
+                    }
+                    if let last = rows.last, last.index >= rowIndex { inOrder = false }
+                    rows.append(row)
                 default: break
                 }
             }
         }
+        if each != nil { return }
         if !inOrder {
             var byIndex: [Int: XlsRow] = [:]
             for row in rows {

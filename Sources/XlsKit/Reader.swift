@@ -82,6 +82,28 @@ extension XlsSheet {
     }
 }
 
+extension XlsSheet {
+    /// Reads the sheet's rows one at a time without keeping them, for a sheet too large to hold or when only its first
+    /// rows are wanted: `body` is given each row as it comes, and stops the reading by returning false. Rows come in
+    /// the file's order (Excel writes them top to bottom), each with its cells in order; the sheet's comments, links
+    /// and tables aren't read. A sheet already loaded gives the rows it holds.
+    public func forEachRow(_ body: (XlsRow) throws -> Bool) throws {
+        if isLoaded {
+            for row in rows { if try !body(row) { return } }
+            return
+        }
+        var sheet = self
+        var budget = ZipFile.maxArchiveBytes
+        do {
+            try withoutActuallyEscaping(body) { each in try SheetReader.load(&sheet, budget: &budget, each: each) }
+        } catch let failure as ZipFile.Failure {
+            throw XlsError.unreadable(XlsReader.describe(failure))
+        } catch is XMLScanner.Malformed {
+            throw XlsError.unreadable("the sheet isn't well-formed XML")
+        }
+    }
+}
+
 extension XlsWorkbook {
     /// The workbook with every sheet's cells read.
     public func loaded() throws -> XlsWorkbook {
